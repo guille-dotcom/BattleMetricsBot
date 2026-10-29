@@ -4,6 +4,8 @@
 // Usa los streamers y enlaces extraídos desde Facepunch.
 //
 // - Consulta Twitch Helix para detectar directos.
+// - Solo anuncia directos cuya categoría sea Rust.
+// - Solo vigila streamers asociados a recompensas oficiales.
 // - Publica avisos en los canales configurados en MongoDB.
 // - Evita repetir avisos mientras el streamer sigue en directo.
 // - Permite volver a notificar cuando el streamer inicia otro directo.
@@ -68,6 +70,20 @@ function esObjeto(valor) {
         !Array.isArray(valor);
 }
 
+// Normaliza el nombre de la categoría devuelto por Twitch.
+function normalizarCategoria(valor) {
+    return limpiarTexto(valor)
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+}
+
+// Comprobación estricta: no acepta Project Zomboid,
+// Rust-themed, ni otras categorías que contengan la palabra Rust.
+function esCategoriaRust(stream) {
+    return normalizarCategoria(stream?.game_name) === "rust";
+}
+
 // Extrae streamers directamente de las recompensas que devuelve
 // obtenerDropsOficiales() en twitchDropsService.js.
 function extraerStreamers(datosDrops) {
@@ -101,6 +117,7 @@ function extraerStreamers(datosDrops) {
             recompensa: limpiarTexto(recompensa.nombre),
             tiempo: limpiarTexto(recompensa.tiempo),
             imagen: recompensa.imagen || null,
+
             // Si el streamer tiene varias recompensas, las acumulamos.
             recompensas: [
                 ...(anterior?.recompensas || []),
@@ -150,6 +167,7 @@ async function obtenerTokenTwitch() {
     }
 
     tokenTwitch = respuesta.data.access_token;
+
     tokenExpiraEn = Date.now() +
         Number(respuesta.data.expires_in || 3600) * 1000;
 
@@ -287,7 +305,7 @@ async function revisarCanal(monitor, streams, streamersPorLogin) {
 
     let cambios = false;
 
-    // Detectar streamers que han dejado de transmitir.
+    // Detectar streamers que han dejado de transmitir Rust.
     for (const [login, estado] of Object.entries(estados)) {
         if (
             estado?.live === true &&
@@ -303,7 +321,7 @@ async function revisarCanal(monitor, streams, streamersPorLogin) {
         }
     }
 
-    // Notificar únicamente los nuevos directos.
+    // Notificar únicamente los nuevos directos de Rust.
     for (const stream of streams) {
         const login = obtenerLoginTwitch(stream.user_login);
 
@@ -311,6 +329,7 @@ async function revisarCanal(monitor, streams, streamersPorLogin) {
 
         const streamer = streamersPorLogin.get(login);
 
+        // Debe pertenecer a una recompensa oficial.
         if (!streamer) continue;
 
         const estadoAnterior = estados[login];
@@ -336,6 +355,7 @@ async function revisarCanal(monitor, streams, streamersPorLogin) {
             live: true,
             streamId: String(stream.id),
             title: limpiarTexto(stream.title),
+            gameName: limpiarTexto(stream.game_name),
             startedAt: stream.started_at || null,
             notifiedAt: new Date().toISOString()
         };
@@ -386,6 +406,23 @@ async function revisarStreamers() {
             streamers.map(streamer => streamer.login)
         );
 
+        // FILTRO PRINCIPAL:
+        // Solo se consideran directos cuya categoría Twitch sea exactamente Rust.
+        const streamsRust = streams.filter(esCategoriaRust);
+
+        const streamsIgnorados = streams.filter(
+            stream => !esCategoriaRust(stream)
+        );
+
+        if (streamsIgnorados.length) {
+            console.log(
+                "[TWITCH DROPS] Directos ignorados por categoría distinta de Rust:",
+                streamsIgnorados.map(stream =>
+                    `${stream.user_login} (${stream.game_name || "Sin categoría"})`
+                ).join(", ")
+            );
+        }
+
         const streamersPorLogin = new Map(
             streamers.map(streamer => [streamer.login, streamer])
         );
@@ -396,7 +433,7 @@ async function revisarStreamers() {
             try {
                 await revisarCanal(
                     monitor,
-                    streams,
+                    streamsRust,
                     streamersPorLogin
                 );
             } catch (error) {
@@ -409,8 +446,9 @@ async function revisarStreamers() {
 
         console.log(
             `[TWITCH DROPS] Revisión terminada. ` +
-            `Streamers detectados: ${streamers.length}; ` +
-            `en directo: ${streams.length}; ` +
+            `Streamers asociados: ${streamers.length}; ` +
+            `directos detectados: ${streams.length}; ` +
+            `directos de Rust: ${streamsRust.length}; ` +
             `servidores: ${monitores.length}.`
         );
     } catch (error) {
@@ -472,5 +510,6 @@ module.exports = {
     iniciarVigilanciaStreamers,
     detenerVigilanciaStreamers,
     revisarStreamers,
-    extraerStreamers
+    extraerStreamers,
+    esCategoriaRust
 };
