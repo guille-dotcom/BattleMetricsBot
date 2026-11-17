@@ -31,6 +31,30 @@ const MESES = [
 ];
 
 // ============================================================
+// FECHA Y HORA DE CHILE
+// ============================================================
+
+const ZONA_HORARIA = "America/Santiago";
+
+function obtenerFechaChile() {
+    const partes = new Intl.DateTimeFormat("en-GB", {
+        timeZone: ZONA_HORARIA,
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric"
+    }).formatToParts(new Date());
+
+    const obtenerParte = (tipo) =>
+        Number(partes.find(parte => parte.type === tipo).value);
+
+    return {
+        dia: obtenerParte("day"),
+        mes: obtenerParte("month"),
+        anio: obtenerParte("year")
+    };
+}
+
+// ============================================================
 // VALIDAR FECHA
 // ============================================================
 
@@ -39,18 +63,12 @@ function fechaValida(
     mes,
     anio = 2000
 ) {
-
-    const fecha =
-        new Date(
-            anio,
-            mes - 1,
-            dia
-        );
+    const fecha = new Date(Date.UTC(anio, mes - 1, dia));
 
     return (
-        fecha.getFullYear() === anio &&
-        fecha.getMonth() === mes - 1 &&
-        fecha.getDate() === dia
+        fecha.getUTCFullYear() === anio &&
+        fecha.getUTCMonth() === mes - 1 &&
+        fecha.getUTCDate() === dia
     );
 }
 
@@ -62,47 +80,28 @@ function calcularProximoCumpleanos(
     dia,
     mes
 ) {
+    const hoyChile = obtenerFechaChile();
 
-    const ahora =
-        new Date();
+    // Se usan fechas UTC como calendario, no como hora real.
+    // Así cada día se cuenta correctamente sin depender del servidor Render.
+    const hoy = Date.UTC(
+        hoyChile.anio,
+        hoyChile.mes - 1,
+        hoyChile.dia
+    );
 
-    const hoy =
-        new Date(
-            ahora.getFullYear(),
-            ahora.getMonth(),
-            ahora.getDate()
-        );
-
-    let proximo =
-        new Date(
-            hoy.getFullYear(),
-            mes - 1,
-            dia
-        );
+    let anioProximo = hoyChile.anio;
+    let proximo = Date.UTC(anioProximo, mes - 1, dia);
 
     if (proximo < hoy) {
-
-        proximo =
-            new Date(
-                hoy.getFullYear() + 1,
-                mes - 1,
-                dia
-            );
-
+        anioProximo += 1;
+        proximo = Date.UTC(anioProximo, mes - 1, dia);
     }
 
-    const diferencia =
-        proximo.getTime() -
-        hoy.getTime();
-
-    const dias =
-        Math.round(
-            diferencia /
-            (1000 * 60 * 60 * 24)
-        );
+    const dias = Math.round((proximo - hoy) / 86400000);
 
     return {
-        fecha: proximo,
+        fecha: new Date(proximo),
         dias
     };
 }
@@ -240,8 +239,7 @@ module.exports = {
                                     .setMinValue(1900)
 
                                     .setMaxValue(
-                                        new Date()
-                                            .getFullYear()
+                                        obtenerFechaChile().anio
                                     )
                         )
             )
@@ -449,20 +447,15 @@ module.exports = {
 
             if (anio) {
 
-                const fechaNacimiento =
-                    new Date(
-                        anio,
-                        mes - 1,
-                        dia
-                    );
+                const hoyChile = obtenerFechaChile();
+                const fechaNacimiento = Date.UTC(anio, mes - 1, dia);
+                const hoy = Date.UTC(
+                    hoyChile.anio,
+                    hoyChile.mes - 1,
+                    hoyChile.dia
+                );
 
-                const hoy =
-                    new Date();
-
-                if (
-                    fechaNacimiento >
-                    hoy
-                ) {
+                if (fechaNacimiento > hoy) {
 
                     return interaction.reply({
                         content:
@@ -821,14 +814,9 @@ module.exports = {
 
             try {
 
-                const ahora =
-                    new Date();
-
-                const dia =
-                    ahora.getDate();
-
-                const mes =
-                    ahora.getMonth() + 1;
+                const hoyChile = obtenerFechaChile();
+                const dia = hoyChile.dia;
+                const mes = hoyChile.mes;
 
                 const cumpleaños =
                     await Birthday.find({
