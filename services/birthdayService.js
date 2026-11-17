@@ -1,3 +1,4 @@
+
 const {
     EmbedBuilder
 } = require("discord.js");
@@ -12,8 +13,10 @@ const BirthdayConfig =
 // CONFIGURACIÓN
 // ============================================================
 
+const ZONA_HORARIA =
+    "America/Santiago";
+
 // Revisamos cada 30 minutos.
-// No significa que mande mensajes cada 30 minutos.
 // ultimoAnioFelicitado evita duplicados.
 const INTERVALO_REVISION =
     30 * 60 * 1000;
@@ -22,23 +25,28 @@ let revisionEnCurso =
     false;
 
 // ============================================================
-// OBTENER FECHA
+// OBTENER FECHA DE CHILE
 // ============================================================
 
 function obtenerFechaActual() {
 
-    const ahora =
-        new Date();
+    const partes =
+        new Intl.DateTimeFormat("en-GB", {
+            timeZone: ZONA_HORARIA,
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric"
+        }).formatToParts(new Date());
+
+    const obtenerParte = tipo =>
+        Number(
+            partes.find(parte => parte.type === tipo).value
+        );
 
     return {
-        dia:
-            ahora.getDate(),
-
-        mes:
-            ahora.getMonth() + 1,
-
-        anio:
-            ahora.getFullYear()
+        dia: obtenerParte("day"),
+        mes: obtenerParte("month"),
+        anio: obtenerParte("year")
     };
 }
 
@@ -119,7 +127,7 @@ async function revisarCumpleanos(
             obtenerFechaActual();
 
         console.log(
-            `🎂 Revisando cumpleaños: ${dia}/${mes}/${anio}`
+            `🎂 Revisando cumpleaños (Chile): ${dia}/${mes}/${anio}`
         );
 
         const cumpleaños =
@@ -316,7 +324,7 @@ function iniciarCumpleanosAutomaticos(
 ) {
 
     console.log(
-        "🎂 Sistema automático de cumpleaños iniciado."
+        "🎂 Sistema automático de cumpleaños iniciado (America/Santiago)."
     );
 
     // Primera revisión al iniciar.
