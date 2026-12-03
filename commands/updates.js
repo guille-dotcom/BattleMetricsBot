@@ -558,11 +558,8 @@ const resultados = [
             );
 
         } catch (error) {
-            console.error(
-                "❌ Error ejecutando /updates:",
-                error.response?.status || "",
-                error.message
-            );
+            console.error("❌ ERROR COMPLETO EN /updates:");
+console.error(error.stack || error);
 
             await interaction.editReply({
                 content:
