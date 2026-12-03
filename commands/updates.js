@@ -468,11 +468,23 @@ module.exports = {
         try {
             console.log("🔎 RustLogix: consultando actualizaciones...");
 
-            const resultados = await Promise.allSettled([
-                obtenerStaging(),
-                obtenerCambiosOficiales(),
-                obtenerDatosBuild()
-            ]);
+            console.log("🧪 Consultando Staging...");
+const staging = await Promise.allSettled([obtenerStaging()]);
+console.log("🧪 Staging:", staging[0].status);
+
+console.log("🟢 Consultando Facepunch...");
+const oficial = await Promise.allSettled([obtenerCambiosOficiales()]);
+console.log("🟢 Facepunch:", oficial[0].status);
+
+console.log("📊 Consultando Game Data...");
+const builds = await Promise.allSettled([obtenerDatosBuild()]);
+console.log("📊 Game Data:", builds[0].status);
+
+const resultados = [
+    staging[0],
+    oficial[0],
+    builds[0]
+];
 
             const secciones = [];
 
