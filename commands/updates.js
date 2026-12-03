@@ -7,100 +7,77 @@ const {
 const axios = require("axios");
 const cheerio = require("cheerio");
 
-const NEWS_URL = "https://www.rustyfields.com/news";
+const FUENTES = {
+    staging: "https://rust.wiki/coming-soon",
+    gameData: "https://rust.wiki/game-data-changes",
+    official: "https://rust.facepunch.com/changes",
+    updates: "https://rust.wiki/updates"
+};
+
 const DEEPL_API_URL = "https://api-free.deepl.com/v2/translate";
 
-const MESES = {
-    Jan: "ene",
-    Feb: "feb",
-    Mar: "mar",
-    Apr: "abr",
-    May: "may",
-    Jun: "jun",
-    Jul: "jul",
-    Aug: "ago",
-    Sep: "sep",
-    Oct: "oct",
-    Nov: "nov",
-    Dec: "dic"
+const COLORES = {
+    principal: 0xD35400,
+    staging: 0xE67E22,
+    oficial: 0x2ECC71,
+    cambios: 0x3498DB
 };
 
 function limpiarTexto(texto) {
     return String(texto || "")
         .replace(/\s+/g, " ")
+        .replace(/\u00a0/g, " ")
         .trim();
 }
 
-function obtenerFuente(url) {
-    try {
-        const host = new URL(url).hostname.toLowerCase();
+function limitar(texto, maximo = 900) {
+    texto = limpiarTexto(texto);
 
-        if (host.includes("facepunch.com")) {
-            return "Facepunch";
-        }
-
-        if (host.includes("rustafied.com")) {
-            return "Rustafied";
-        }
-
-        if (
-            host.includes("youtube.com") ||
-            host.includes("youtu.be")
-        ) {
-            return "Shadowfrax";
-        }
-
-        return null;
-    } catch {
-        return null;
-    }
-}
-
-function obtenerFecha(texto) {
-    const match = texto.match(
-        /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),?\s+(\d{4})\b/i
-    );
-
-    if (!match) {
-        return {
-            fecha: null,
-            fechaTexto: "Fecha no disponible"
-        };
+    if (texto.length <= maximo) {
+        return texto;
     }
 
-    const mes = match[1].slice(0, 1).toUpperCase() +
-        match[1].slice(1, 3).toLowerCase();
-
-    const fecha = new Date(
-        Date.UTC(
-            Number(match[3]),
-            new Date(`${mes} 1, ${match[3]}`).getMonth(),
-            Number(match[2])
-        )
-    );
-
-    return {
-        fecha,
-        fechaTexto:
-            `${match[2]} ${MESES[mes] || mes} ${match[3]}`
-    };
+    return texto.slice(0, maximo - 3).trimEnd() + "...";
 }
 
-// Traduce varias noticias en una sola petición a DeepL.
+function eliminarDuplicados(lista) {
+    const vistos = new Set();
+
+    return lista.filter(item => {
+        const clave = limpiarTexto(item).toLowerCase();
+
+        if (!clave || vistos.has(clave)) {
+            return false;
+        }
+
+        vistos.add(clave);
+        return true;
+    });
+}
+
+async function obtenerPagina(url) {
+    const respuesta = await axios.get(url, {
+        timeout: 25000,
+        headers: {
+            "User-Agent": "RustLogix/2.0",
+            Accept: "text/html,application/xhtml+xml"
+        }
+    });
+
+    return cheerio.load(respuesta.data);
+}
+
+// Traducción opcional mediante DeepL.
 async function traducirTextos(textos) {
     const originales = textos.map(limpiarTexto);
 
-    if (originales.length === 0) {
+    if (!originales.length) {
         return [];
     }
 
     const apiKey = process.env.DEEPL_API_KEY;
 
     if (!apiKey) {
-        console.warn(
-            "⚠️ Falta la variable de entorno DEEPL_API_KEY."
-        );
-
         return originales;
     }
 
@@ -123,212 +100,462 @@ async function traducirTextos(textos) {
         const traducciones = respuesta.data?.translations;
 
         if (!Array.isArray(traducciones)) {
-            console.warn(
-                "⚠️ DeepL respondió sin traducciones válidas."
-            );
-
             return originales;
         }
 
-        return originales.map((original, indice) => {
-            const traducido = limpiarTexto(
-                traducciones[indice]?.text
-            );
-
-            return traducido || original;
+        return originales.map((original, i) => {
+            return limpiarTexto(traducciones[i]?.text) || original;
         });
-    } catch (error) {
-        const estado = error.response?.status;
-        const detalle =
-            error.response?.data?.message ||
-            error.message;
 
+    } catch (error) {
         console.error(
-            `❌ Error de DeepL (HTTP ${estado || "?"}):`,
-            detalle
+            "Error DeepL:",
+            error.response?.data || error.message
         );
 
         return originales;
     }
 }
 
-function extraerNoticias(html) {
-    const $ = cheerio.load(html);
-    const noticias = [];
-    const urlsVistas = new Set();
+// Extrae contenido de una sección HTML.
+function extraerSeccion($, root, expresion, limite = 12) {
+    const resultado = [];
 
-    $("a[href]").each((_, elemento) => {
-        const enlace = $(elemento).attr("href");
-        const texto = limpiarTexto($(elemento).text());
+    const encabezado = root.find("h1, h2, h3, h4")
+        .filter((_, elemento) => {
+            return expresion.test(
+                limpiarTexto($(elemento).text())
+            );
+        })
+        .first();
 
-        if (!enlace || texto.length < 35) {
+    if (!encabezado.length) {
+        return resultado;
+    }
+
+    const nivel = Number(encabezado[0].tagName.slice(1));
+
+    encabezado.nextAll().each((_, elemento) => {
+        const tag = elemento.tagName?.toLowerCase();
+
+        if (/^h[1-4]$/.test(tag || "")) {
+            const siguienteNivel = Number(tag.slice(1));
+
+            if (siguienteNivel <= nivel) {
+                return false;
+            }
+
             return;
         }
 
-        let url;
+        const nodo = $(elemento);
 
-        try {
-            url = new URL(enlace, NEWS_URL).href;
-        } catch {
+        const candidatos = nodo
+            .find("p, li, tr")
+            .addBack("p, li, tr");
+
+        if (candidatos.length) {
+            candidatos.each((_, contenido) => {
+                const texto = limpiarTexto($(contenido).text());
+
+                if (texto.length >= 20) {
+                    resultado.push(texto);
+                }
+            });
+        } else {
+            const texto = limpiarTexto(nodo.text());
+
+            if (texto.length >= 30 && texto.length < 1200) {
+                resultado.push(texto);
+            }
+        }
+    });
+
+    return eliminarDuplicados(resultado).slice(0, limite);
+}
+
+// Extrae las modificaciones del registro de builds.
+function extraerGameData($) {
+    const cambios = [];
+
+    $("table tr").each((_, fila) => {
+        const columnas = $(fila)
+            .find("th, td")
+            .map((_, celda) => limpiarTexto($(celda).text()))
+            .get();
+
+        if (columnas.length < 4) {
             return;
         }
 
-        const fuente = obtenerFuente(url);
-
-        if (!fuente || urlsVistas.has(url)) {
+        if (!/^\d{5,}$/.test(columnas[0])) {
             return;
         }
 
-        const pathname = new URL(url).pathname;
-
-        if (
-            /^\/(news|store|support|careers|redeem)\/?$/i.test(
-                pathname
-            )
-        ) {
-            return;
-        }
-
-        const datosFecha = obtenerFecha(texto);
-
-        let contenido = texto.replace(
-            /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},?\s+\d{4}\b/i,
-            ""
-        );
-
-        contenido = limpiarTexto(
-            contenido.replace(
-                /^(Facepunch|Rustafied|Shadowfrax)\s+/i,
-                ""
-            )
-        );
-
-        if (contenido.length < 20) {
-            return;
-        }
-
-        urlsVistas.add(url);
-
-        noticias.push({
-            fuente,
-            url,
-            contenido,
-            fecha: datosFecha.fecha,
-            fechaTexto: datosFecha.fechaTexto
+        cambios.push({
+            build: columnas[0],
+            fecha: columnas[1],
+            agregados: columnas[2],
+            modificados: columnas[3],
+            eliminados: columnas[4] || "0"
         });
     });
 
-    noticias.sort((a, b) => {
-        if (!a.fecha) return 1;
-        if (!b.fecha) return -1;
+    return cambios.slice(0, 5);
+}
 
-        return b.fecha.getTime() - a.fecha.getTime();
+// Obtiene el contenido de Staging.
+async function obtenerStaging() {
+    const $ = await obtenerPagina(FUENTES.staging);
+    const root = $("main").first().length
+        ? $("main").first()
+        : $("body");
+
+    const secciones = [];
+
+    const novedades = extraerSeccion(
+        $,
+        root,
+        /new on the staging branch/i,
+        12
+    );
+
+    const cambios = extraerSeccion(
+        $,
+        root,
+        /other changes on the test branch/i,
+        15
+    );
+
+    const balance = extraerSeccion(
+        $,
+        root,
+        /stats\s*&\s*balance/i,
+        12
+    );
+
+    const configuracion = extraerSeccion(
+        $,
+        root,
+        /server settings\s*&\s*commands/i,
+        8
+    );
+
+    const pistas = extraerSeccion(
+        $,
+        root,
+        /hints from the game code/i,
+        8
+    );
+
+    if (novedades.length) {
+        secciones.push({
+            titulo: "Nuevos objetos en Staging",
+            tipo: "staging",
+            items: novedades
+        });
+    }
+
+    if (balance.length) {
+        secciones.push({
+            titulo: "Estadísticas y balance",
+            tipo: "staging",
+            items: balance
+        });
+    }
+
+    if (configuracion.length) {
+        secciones.push({
+            titulo: "Configuración y comandos",
+            tipo: "staging",
+            items: configuracion
+        });
+    }
+
+    if (cambios.length) {
+        secciones.push({
+            titulo: "Otros cambios experimentales",
+            tipo: "staging",
+            items: cambios
+        });
+    }
+
+    if (pistas.length) {
+        secciones.push({
+            titulo: "Posibles novedades detectadas en código",
+            tipo: "pistas",
+            items: pistas
+        });
+    }
+
+    return secciones;
+}
+
+// Obtiene las novedades oficiales.
+async function obtenerCambiosOficiales() {
+    const $ = await obtenerPagina(FUENTES.official);
+
+    const root = $("main").first().length
+        ? $("main").first()
+        : $("body");
+
+    const categorias = [
+        {
+            titulo: "Nuevas características",
+            expresion: /^features$/i
+        },
+        {
+            titulo: "Mejoras y modificaciones",
+            expresion: /^improvements$/i
+        },
+        {
+            titulo: "Correcciones",
+            expresion: /^fixed$/i
+        }
+    ];
+
+    const resultado = [];
+
+    for (const categoria of categorias) {
+        const items = extraerSeccion(
+            $,
+            root,
+            categoria.expresion,
+            12
+        );
+
+        if (items.length) {
+            resultado.push({
+                titulo: categoria.titulo,
+                tipo: "oficial",
+                items
+            });
+        }
+    }
+
+    return resultado;
+}
+
+// Consulta las diferencias entre builds.
+async function obtenerDatosBuild() {
+    const $ = await obtenerPagina(FUENTES.gameData);
+
+    const builds = extraerGameData($);
+
+    return builds.map(build => ({
+        titulo: `Build ${build.build}`,
+        tipo: "cambios",
+        items: [
+            `Fecha: ${build.fecha}`,
+            `Objetos añadidos: ${build.agregados}`,
+            `Elementos modificados: ${build.modificados}`,
+            `Elementos eliminados: ${build.eliminados}`
+        ]
+    }));
+}
+
+function crearEmbed(titulo, descripcion, color, secciones, footer) {
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(titulo)
+        .setDescription(descripcion)
+        .setTimestamp()
+        .setFooter({
+            text: footer
+        });
+
+    for (const seccion of secciones) {
+        const emoji =
+            seccion.tipo === "oficial" ? "🟢" :
+            seccion.tipo === "pistas" ? "🔍" :
+            seccion.tipo === "cambios" ? "📊" :
+            "🟠";
+
+        for (const item of seccion.items.slice(0, 8)) {
+            if (embed.data.fields?.length >= 24) {
+                return embed;
+            }
+
+            embed.addFields({
+                name: limitar(
+                    `${emoji} ${seccion.titulo}`,
+                    250
+                ),
+                value: limitar(item, 900)
+            });
+        }
+    }
+
+    return embed;
+}
+
+// Prepara varios embeds para respetar los límites de Discord.
+async function prepararEmbeds(secciones) {
+    const elementos = [];
+
+    for (const seccion of secciones) {
+        for (const item of seccion.items) {
+            elementos.push({
+                titulo: seccion.titulo,
+                tipo: seccion.tipo,
+                texto: limitar(item)
+            });
+        }
+    }
+
+    const traducciones = await traducirTextos(
+        elementos.map(item => item.texto)
+    );
+
+    elementos.forEach((item, i) => {
+        item.texto = traducciones[i];
     });
 
-    return noticias.slice(0, 8);
+    const grupos = [];
+
+    for (const elemento of elementos) {
+        let grupo = grupos[grupos.length - 1];
+
+        const coste = elemento.texto.length + elemento.titulo.length;
+
+        if (
+            !grupo ||
+            grupo.length >= 5 ||
+            grupo.reduce((total, item) => {
+                return total + item.texto.length + item.titulo.length;
+            }, 0) + coste > 4800
+        ) {
+            grupo = [];
+            grupos.push(grupo);
+        }
+
+        grupo.push({
+            titulo: elemento.titulo,
+            tipo: elemento.tipo,
+            items: [elemento.texto]
+        });
+    }
+
+    return grupos.slice(0, 8).map((grupo, i) => {
+        const hayOficial = grupo.some(
+            item => item.tipo === "oficial"
+        );
+
+        return crearEmbed(
+            i === 0
+                ? "📰 RUSTLOGIX | Centro de actualizaciones"
+                : `📰 RUSTLOGIX | Actualizaciones (${i + 1})`,
+            i === 0
+                ? "Información del desarrollo de Rust, cambios de Staging y novedades oficiales de Facepunch."
+                : "Continuación de los cambios detectados.",
+            hayOficial ? COLORES.oficial : COLORES.principal,
+            grupo,
+            "RustLogix • Información de desarrollo de Rust"
+        );
+    });
 }
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName("updates")
         .setDescription(
-            "Muestra las últimas novedades y adelantos de Rust en español"
+            "Consulta novedades, cambios y contenido próximo de Rust"
         ),
 
     async execute(interaction) {
         await interaction.deferReply();
 
         try {
-            const respuesta = await axios.get(NEWS_URL, {
-                timeout: 20000,
-                headers: {
-                    "User-Agent":
-                        "RustLogix/1.0 (Discord Rust news command)",
-                    Accept:
-                        "text/html,application/xhtml+xml"
+            console.log("🔎 RustLogix: consultando actualizaciones...");
+
+            const resultados = await Promise.allSettled([
+                obtenerStaging(),
+                obtenerCambiosOficiales(),
+                obtenerDatosBuild()
+            ]);
+
+            const secciones = [];
+
+            resultados.forEach((resultado, indice) => {
+                if (resultado.status === "fulfilled") {
+                    secciones.push(...resultado.value);
+                } else {
+                    const fuentes = [
+                        "Staging",
+                        "Facepunch",
+                        "Game Data"
+                    ];
+
+                    console.error(
+                        `Error consultando ${fuentes[indice]}:`,
+                        resultado.reason?.message
+                    );
                 }
             });
 
-            const noticias = extraerNoticias(respuesta.data);
-
-            if (noticias.length === 0) {
+            if (!secciones.length) {
                 await interaction.editReply({
                     content:
-                        "⚠️ No encontré noticias de Rust.\n" +
-                        `Consulta la fuente original: ${NEWS_URL}`
+                        "⚠️ No pude obtener información de las fuentes de Rust.\n" +
+                        "Inténtalo nuevamente más tarde."
                 });
 
                 return;
             }
 
-            console.log(
-                `📰 /updates: ${noticias.length} noticias encontradas.`
-            );
+            const embeds = await prepararEmbeds(secciones);
 
-            // Una sola llamada a DeepL para todas las noticias.
-            const traducciones = await traducirTextos(
-                noticias.map(noticia => noticia.contenido)
-            );
-
-            const embed = new EmbedBuilder()
-                .setColor(0xD35400)
-                .setTitle("📰 RUST | Novedades y adelantos")
-                .setURL(NEWS_URL)
-                .setDescription(
-                    "Últimas noticias, avances de desarrollo y " +
-                    "actualizaciones de Rust.\n\n" +
-                    "🌎 Noticias traducidas al español con DeepL.\n" +
-                    "🟠 Los adelantos pueden cambiar antes de publicarse. " +
-                    "Consulta la fuente original para confirmar los detalles."
-                )
-                .setTimestamp()
-                .setFooter({
-                    text: "RustLogix • Noticias de Rust en español"
+            if (!embeds.length) {
+                await interaction.editReply({
+                    content: "No hay cambios disponibles para mostrar."
                 });
 
-            for (let i = 0; i < noticias.length; i++) {
-                const noticia = noticias[i];
-
-                const icono =
-                    noticia.fuente === "Facepunch"
-                        ? "✅"
-                        : "🔎";
-
-                let resumen = limpiarTexto(traducciones[i]);
-
-                if (resumen.length > 850) {
-                    resumen = resumen.slice(0, 847).trimEnd() + "...";
-                }
-
-                const valor =
-                    `${resumen}\n\n` +
-                    `[Leer publicación original](${noticia.url})`;
-
-                embed.addFields({
-                    name:
-                        `${icono} ${noticia.fuente} • ` +
-                        noticia.fechaTexto,
-                    value: valor.slice(0, 1024)
-                });
+                return;
             }
 
+            // Clasificación de fuentes y advertencias.
+            const resumen = new EmbedBuilder()
+                .setColor(COLORES.principal)
+                .setTitle("🔎 Estado de las fuentes")
+                .setDescription(
+                    [
+                        `🧪 Staging: ${resultados[0].status === "fulfilled" ? "Consultado" : "No disponible"}`,
+                        `🟢 Facepunch: ${resultados[1].status === "fulfilled" ? "Consultado" : "No disponible"}`,
+                        `📊 Builds: ${resultados[2].status === "fulfilled" ? "Consultado" : "No disponible"}`,
+                        "",
+                        "**Importante:** los cambios de Staging son experimentales. No significa que todos vayan a llegar al próximo Force Wipe.",
+                        "",
+                        `[Ver novedades de Staging](${FUENTES.staging})`,
+                        `[Ver cambios oficiales](${FUENTES.official})`,
+                        `[Ver diferencias entre builds](${FUENTES.gameData})`
+                    ].join("\n")
+                )
+                .setFooter({
+                    text: "RustLogix • Fuentes externas consultadas en tiempo real"
+                });
+
             await interaction.editReply({
-                embeds: [embed]
+                embeds: [
+                    ...embeds,
+                    resumen
+                ]
             });
 
-            console.log("✅ /updates terminado.");
+            console.log(
+                `✅ /updates terminado: ${secciones.length} secciones.`
+            );
 
         } catch (error) {
             console.error(
                 "❌ Error ejecutando /updates:",
+                error.response?.status || "",
                 error.message
             );
 
             await interaction.editReply({
                 content:
-                    "❌ No pude obtener las novedades de Rust " +
-                    "en este momento. Inténtalo más tarde.\n" +
-                    `Noticias: ${NEWS_URL}`
+                    "❌ No pude consultar las novedades de Rust. " +
+                    "Inténtalo nuevamente más tarde."
             });
         }
     }
