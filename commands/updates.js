@@ -1,17 +1,11 @@
 
-const {
-    SlashCommandBuilder,
-    EmbedBuilder
-} = require("discord.js");
-
+const { SlashCommandBuilder, EmbedBuilder } = require("discord.js");
 const axios = require("axios");
 const cheerio = require("cheerio");
 
 const FUENTES = {
     staging: "https://rust.wiki/coming-soon",
-    gameData: "https://rust.wiki/game-data-changes",
-    official: "https://rust.facepunch.com/changes",
-    updates: "https://rust.wiki/updates"
+    official: "https://rust.facepunch.com/changes"
 };
 
 const DEEPL_API_URL = "https://api-free.deepl.com/v2/translate";
@@ -19,36 +13,69 @@ const DEEPL_API_URL = "https://api-free.deepl.com/v2/translate";
 const COLORES = {
     principal: 0xD35400,
     staging: 0xE67E22,
-    oficial: 0x2ECC71,
-    cambios: 0x3498DB
+    oficial: 0x2ECC71
 };
+
+const TEMAS_RELEVANTES = [
+    "weapon", "gun", "rifle", "pistol", "shotgun", "bow",
+    "ammo", "bullet", "damage", "recoil", "aim", "attachment",
+    "building", "build", "wall", "door", "foundation", "roof",
+    "stairs", "deployable", "monument", "outpost", "bandit",
+    "tunnel", "vehicle", "car", "horse", "helicopter", "boat",
+    "submarine", "train", "loot", "crate", "barrel", "container",
+    "npc", "scientist", "bradley", "animal", "wolf", "bear",
+    "shark", "inventory", "craft", "blueprint", "research",
+    "workbench", "food", "water", "radiation", "cold", "healing",
+    "health", "spawn", "respawn", "performance", "optimization",
+    "fps", "crash", "stability", "interface", "map", "terrain",
+    "electricity", "industrial", "turret", "trap", "rocket",
+    "explosive", "raid"
+];
+
+const TEMAS_ES = [
+    "arma", "armas", "rifle", "pistola", "escopeta", "arco",
+    "munición", "daño", "retroceso", "construcción", "pared",
+    "puerta", "fundación", "techo", "escalera", "monumento",
+    "vehículo", "coche", "caballo", "helicóptero", "barco",
+    "submarino", "tren", "botín", "caja", "barril", "contenedor",
+    "npc", "científico", "animal", "lobo", "oso", "tiburón",
+    "inventario", "fabricación", "plano", "investigación",
+    "comida", "agua", "radiación", "frío", "curación", "salud",
+    "rendimiento", "optimización", "interfaz", "mapa",
+    "electricidad", "torreta", "trampa", "cohete", "explosivo",
+    "saqueo"
+];
 
 function limpiarTexto(texto) {
     return String(texto || "")
         .replace(/\s+/g, " ")
         .replace(/\u00a0/g, " ")
+        .replace(/[\u200B-\u200D\uFEFF]/g, "")
         .trim();
 }
 
-function limitar(texto, maximo = 900) {
+function limitar(texto, maximo = 950) {
     texto = limpiarTexto(texto);
 
-    if (texto.length <= maximo) {
-        return texto;
-    }
+    if (texto.length <= maximo) return texto;
 
     return texto.slice(0, maximo - 3).trimEnd() + "...";
 }
 
-function eliminarDuplicados(lista) {
+function normalizarClave(texto) {
+    return limpiarTexto(texto)
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .trim();
+}
+
+function eliminarDuplicados(items) {
     const vistos = new Set();
 
-    return lista.filter(item => {
-        const clave = limpiarTexto(item).toLowerCase();
+    return items.filter(item => {
+        const clave = normalizarClave(item.texto || item);
 
-        if (!clave || vistos.has(clave)) {
-            return false;
-        }
+        if (!clave || vistos.has(clave)) return false;
 
         vistos.add(clave);
         return true;
@@ -59,7 +86,7 @@ async function obtenerPagina(url) {
     const respuesta = await axios.get(url, {
         timeout: 25000,
         headers: {
-            "User-Agent": "RustLogix/2.0",
+            "User-Agent": "RustLogix/3.0",
             Accept: "text/html,application/xhtml+xml"
         }
     });
@@ -67,17 +94,15 @@ async function obtenerPagina(url) {
     return cheerio.load(respuesta.data);
 }
 
-// Traducción opcional mediante DeepL.
 async function traducirTextos(textos) {
     const originales = textos.map(limpiarTexto);
 
-    if (!originales.length) {
-        return [];
-    }
+    if (!originales.length) return [];
 
     const apiKey = process.env.DEEPL_API_KEY;
 
     if (!apiKey) {
+        console.warn("⚠️ DEEPL_API_KEY no configurada.");
         return originales;
     }
 
@@ -99,17 +124,15 @@ async function traducirTextos(textos) {
 
         const traducciones = respuesta.data?.translations;
 
-        if (!Array.isArray(traducciones)) {
-            return originales;
-        }
+        if (!Array.isArray(traducciones)) return originales;
 
-        return originales.map((original, i) => {
-            return limpiarTexto(traducciones[i]?.text) || original;
-        });
+        return originales.map((original, i) =>
+            limpiarTexto(traducciones[i]?.text) || original
+        );
 
     } catch (error) {
         console.error(
-            "Error DeepL:",
+            "RustLogix /updates - Error DeepL:",
             error.response?.data || error.message
         );
 
@@ -117,21 +140,25 @@ async function traducirTextos(textos) {
     }
 }
 
-// Extrae contenido de una sección HTML.
-function extraerSeccion($, root, expresion, limite = 12) {
+function esCambioRelevante(texto) {
+    const contenido = limpiarTexto(texto).toLowerCase();
+
+    if (contenido.length < 18) return false;
+
+    return [...TEMAS_RELEVANTES, ...TEMAS_ES]
+        .some(tema => contenido.includes(tema));
+}
+
+function extraerSeccion($, root, expresion, limite = 30) {
     const resultado = [];
 
     const encabezado = root.find("h1, h2, h3, h4")
-        .filter((_, elemento) => {
-            return expresion.test(
-                limpiarTexto($(elemento).text())
-            );
-        })
+        .filter((_, elemento) =>
+            expresion.test(limpiarTexto($(elemento).text()))
+        )
         .first();
 
-    if (!encabezado.length) {
-        return resultado;
-    }
+    if (!encabezado.length) return resultado;
 
     const nivel = Number(encabezado[0].tagName.slice(1));
 
@@ -139,12 +166,7 @@ function extraerSeccion($, root, expresion, limite = 12) {
         const tag = elemento.tagName?.toLowerCase();
 
         if (/^h[1-4]$/.test(tag || "")) {
-            const siguienteNivel = Number(tag.slice(1));
-
-            if (siguienteNivel <= nivel) {
-                return false;
-            }
-
+            if (Number(tag.slice(1)) <= nivel) return false;
             return;
         }
 
@@ -158,14 +180,14 @@ function extraerSeccion($, root, expresion, limite = 12) {
             candidatos.each((_, contenido) => {
                 const texto = limpiarTexto($(contenido).text());
 
-                if (texto.length >= 20) {
+                if (texto.length >= 18 && texto.length <= 1800) {
                     resultado.push(texto);
                 }
             });
         } else {
             const texto = limpiarTexto(nodo.text());
 
-            if (texto.length >= 30 && texto.length < 1200) {
+            if (texto.length >= 30 && texto.length <= 1200) {
                 resultado.push(texto);
             }
         }
@@ -174,124 +196,106 @@ function extraerSeccion($, root, expresion, limite = 12) {
     return eliminarDuplicados(resultado).slice(0, limite);
 }
 
-// Extrae las modificaciones del registro de builds.
-function extraerGameData($) {
-    const cambios = [];
+function clasificarCambio(texto) {
+    const t = texto.toLowerCase();
 
-    $("table tr").each((_, fila) => {
-        const columnas = $(fila)
-            .find("th, td")
-            .map((_, celda) => limpiarTexto($(celda).text()))
-            .get();
-
-        if (columnas.length < 4) {
-            return;
+    const categorias = [
+        {
+            nombre: "🔫 Armas y combate",
+            claves: ["weapon", "gun", "rifle", "pistol", "shotgun", "bow", "ammo", "damage", "recoil", "arma", "armas", "daño", "munición"]
+        },
+        {
+            nombre: "🏗️ Construcción",
+            claves: ["building", "build", "wall", "door", "foundation", "roof", "stairs", "construcción", "pared", "puerta"]
+        },
+        {
+            nombre: "🗺️ Monumentos y mundo",
+            claves: ["monument", "outpost", "bandit", "tunnel", "map", "terrain", "monumento", "mapa", "terreno"]
+        },
+        {
+            nombre: "🚗 Vehículos",
+            claves: ["vehicle", "car", "horse", "helicopter", "boat", "submarine", "train", "vehículo", "coche", "caballo", "helicóptero", "barco", "tren"]
+        },
+        {
+            nombre: "📦 Botín y objetos",
+            claves: ["loot", "crate", "barrel", "container", "deployable", "inventory", "blueprint", "botín", "caja", "barril", "inventario", "plano"]
+        },
+        {
+            nombre: "🤖 NPC y animales",
+            claves: ["npc", "scientist", "bradley", "animal", "wolf", "bear", "shark", "científico", "lobo", "oso"]
+        },
+        {
+            nombre: "❤️ Supervivencia y mecánicas",
+            claves: ["food", "water", "radiation", "cold", "healing", "health", "spawn", "respawn", "comida", "agua", "radiación", "curación", "salud"]
+        },
+        {
+            nombre: "⚙️ Rendimiento e interfaz",
+            claves: ["performance", "optimization", "fps", "crash", "stability", "ui", "interface", "rendimiento", "optimización", "interfaz"]
+        },
+        {
+            nombre: "⚡ Electricidad e industria",
+            claves: ["electricity", "industrial", "water pump", "turret", "trap", "electricidad", "torreta", "trampa"]
         }
+    ];
 
-        if (!/^\d{5,}$/.test(columnas[0])) {
-            return;
-        }
+    const encontrada = categorias.find(categoria =>
+        categoria.claves.some(clave => t.includes(clave))
+    );
 
-        cambios.push({
-            build: columnas[0],
-            fecha: columnas[1],
-            agregados: columnas[2],
-            modificados: columnas[3],
-            eliminados: columnas[4] || "0"
-        });
-    });
-
-    return cambios.slice(0, 5);
+    return encontrada?.nombre || "📰 Cambios de Rust";
 }
 
-// Obtiene el contenido de Staging.
+function crearExplicacion(texto) {
+    return limitar(texto, 850);
+}
+
+function prepararElemento(texto, tipo, url) {
+    return {
+        texto: limpiarTexto(texto),
+        categoria: clasificarCambio(texto),
+        estado: tipo === "oficial"
+            ? "Confirmado por Facepunch"
+            : "En pruebas · Staging",
+        tipo,
+        url
+    };
+}
+
 async function obtenerStaging() {
     const $ = await obtenerPagina(FUENTES.staging);
+
     const root = $("main").first().length
         ? $("main").first()
         : $("body");
 
-    const secciones = [];
+    const secciones = [
+        ...extraerSeccion(
+            $,
+            root,
+            /new on the staging branch/i,
+            30
+        ),
+        ...extraerSeccion(
+            $,
+            root,
+            /other changes on the test branch/i,
+            30
+        ),
+        ...extraerSeccion(
+            $,
+            root,
+            /stats\s*&\s*balance/i,
+            20
+        )
+    ];
 
-    const novedades = extraerSeccion(
-        $,
-        root,
-        /new on the staging branch/i,
-        12
-    );
-
-    const cambios = extraerSeccion(
-        $,
-        root,
-        /other changes on the test branch/i,
-        15
-    );
-
-    const balance = extraerSeccion(
-        $,
-        root,
-        /stats\s*&\s*balance/i,
-        12
-    );
-
-    const configuracion = extraerSeccion(
-        $,
-        root,
-        /server settings\s*&\s*commands/i,
-        8
-    );
-
-    const pistas = extraerSeccion(
-        $,
-        root,
-        /hints from the game code/i,
-        8
-    );
-
-    if (novedades.length) {
-        secciones.push({
-            titulo: "Nuevos objetos en Staging",
-            tipo: "staging",
-            items: novedades
-        });
-    }
-
-    if (balance.length) {
-        secciones.push({
-            titulo: "Estadísticas y balance",
-            tipo: "staging",
-            items: balance
-        });
-    }
-
-    if (configuracion.length) {
-        secciones.push({
-            titulo: "Configuración y comandos",
-            tipo: "staging",
-            items: configuracion
-        });
-    }
-
-    if (cambios.length) {
-        secciones.push({
-            titulo: "Otros cambios experimentales",
-            tipo: "staging",
-            items: cambios
-        });
-    }
-
-    if (pistas.length) {
-        secciones.push({
-            titulo: "Posibles novedades detectadas en código",
-            tipo: "pistas",
-            items: pistas
-        });
-    }
-
-    return secciones;
+    return eliminarDuplicados(secciones)
+        .filter(esCambioRelevante)
+        .map(texto =>
+            prepararElemento(texto, "staging", FUENTES.staging)
+        );
 }
 
-// Obtiene las novedades oficiales.
 async function obtenerCambiosOficiales() {
     const $ = await obtenerPagina(FUENTES.official);
 
@@ -300,174 +304,112 @@ async function obtenerCambiosOficiales() {
         : $("body");
 
     const categorias = [
-        {
-            titulo: "Nuevas características",
-            expresion: /^features$/i
-        },
-        {
-            titulo: "Mejoras y modificaciones",
-            expresion: /^improvements$/i
-        },
-        {
-            titulo: "Correcciones",
-            expresion: /^fixed$/i
-        }
+        /^features$/i,
+        /^improvements$/i,
+        /^fixed$/i
     ];
 
-    const resultado = [];
-
-    for (const categoria of categorias) {
-        const items = extraerSeccion(
-            $,
-            root,
-            categoria.expresion,
-            12
-        );
-
-        if (items.length) {
-            resultado.push({
-                titulo: categoria.titulo,
-                tipo: "oficial",
-                items
-            });
-        }
-    }
-
-    return resultado;
-}
-
-// Consulta las diferencias entre builds.
-async function obtenerDatosBuild() {
-    const $ = await obtenerPagina(FUENTES.gameData);
-
-    const builds = extraerGameData($);
-
-    return builds.map(build => ({
-        titulo: `Build ${build.build}`,
-        tipo: "cambios",
-        items: [
-            `Fecha: ${build.fecha}`,
-            `Objetos añadidos: ${build.agregados}`,
-            `Elementos modificados: ${build.modificados}`,
-            `Elementos eliminados: ${build.eliminados}`
-        ]
-    }));
-}
-
-function crearEmbed(titulo, descripcion, color, secciones, footer) {
-    const embed = new EmbedBuilder()
-        .setColor(color)
-        .setTitle(titulo)
-        .setDescription(descripcion)
-        .setTimestamp()
-        .setFooter({
-            text: footer
-        });
-
-    for (const seccion of secciones) {
-        const emoji =
-            seccion.tipo === "oficial" ? "🟢" :
-            seccion.tipo === "pistas" ? "🔍" :
-            seccion.tipo === "cambios" ? "📊" :
-            "🟠";
-
-        for (const item of seccion.items.slice(0, 8)) {
-            if (embed.data.fields?.length >= 24) {
-                return embed;
-            }
-
-            embed.addFields({
-                name: limitar(
-                    `${emoji} ${seccion.titulo}`,
-                    250
-                ),
-                value: limitar(item, 900)
-            });
-        }
-    }
-
-    return embed;
-}
-
-// Prepara varios embeds respetando los límites de Discord.
-async function prepararEmbeds(secciones) {
-    const elementos = [];
-
-    for (const seccion of (secciones || [])) {
-        for (const item of (seccion.items || [])) {
-            const texto = limitar(item, 850);
-
-            if (!texto) continue;
-
-            elementos.push({
-                titulo: limitar(seccion.titulo || "Cambios de Rust", 100),
-                tipo: seccion.tipo || "cambios",
-                texto
-            });
-        }
-    }
-
-    if (!elementos.length) {
-        return [];
-    }
-
-    const traducciones = await traducirTextos(
-        elementos.map(item => item.texto)
+    const cambios = categorias.flatMap(expresion =>
+        extraerSeccion($, root, expresion, 30)
     );
 
-    elementos.forEach((item, i) => {
-        item.texto = limitar(traducciones[i] || item.texto, 850);
-    });
+    return eliminarDuplicados(cambios)
+        .filter(esCambioRelevante)
+        .map(texto =>
+            prepararElemento(texto, "oficial", FUENTES.official)
+        );
+}
 
-    const grupos = [];
-    const MAX_CARACTERES_GRUPO = 4300;
-    const MAX_CAMPOS_GRUPO = 20;
+function calcularLongitudEmbed(embed) {
+    const datos = embed.toJSON();
 
-    for (const elemento of elementos) {
-        let grupo = grupos[grupos.length - 1];
+    let total = 0;
 
-        const coste = elemento.titulo.length + elemento.texto.length;
+    total += datos.title?.length || 0;
+    total += datos.description?.length || 0;
+    total += datos.footer?.text?.length || 0;
+    total += datos.author?.name?.length || 0;
 
-        const caracteresUsados = grupo
-            ? grupo.reduce((total, item) => {
-                return total +
-                    item.titulo.length +
-                    item.items.reduce((suma, texto) => suma + texto.length, 0);
-            }, 0)
-            : 0;
-
-        if (
-            !grupo ||
-            grupo.length >= MAX_CAMPOS_GRUPO ||
-            caracteresUsados + coste > MAX_CARACTERES_GRUPO
-        ) {
-            grupo = [];
-            grupos.push(grupo);
-        }
-
-        grupo.push({
-            titulo: elemento.titulo,
-            tipo: elemento.tipo,
-            items: [elemento.texto]
-        });
+    for (const campo of datos.fields || []) {
+        total += campo.name?.length || 0;
+        total += campo.value?.length || 0;
     }
 
-    return grupos.slice(0, 8).map((grupo, i) => {
-        const hayOficial = grupo.some(
-            item => item.tipo === "oficial"
+    return total;
+}
+
+function crearEmbeds(cambios) {
+    const MAX_CARACTERES = 5200;
+    const MAX_CAMPOS = 20;
+
+    const grupos = [];
+
+    let grupo = [];
+    let caracteres = 0;
+
+    for (const cambio of cambios) {
+        const explicacion = crearExplicacion(cambio.texto);
+
+        const valor = [
+            `**Qué cambia:** ${explicacion}`,
+            `**Estado:** ${cambio.estado}`,
+            `**Fuente:** [Consultar publicación original](${cambio.url})`
+        ].join("\n");
+
+        const campo = {
+            name: limitar(cambio.categoria, 250),
+            value: limitar(valor, 1024),
+            inline: false
+        };
+
+        const coste = campo.name.length + campo.value.length;
+
+        if (
+            grupo.length >= MAX_CAMPOS ||
+            caracteres + coste > MAX_CARACTERES
+        ) {
+            if (grupo.length) grupos.push(grupo);
+
+            grupo = [];
+            caracteres = 0;
+        }
+
+        grupo.push(campo);
+        caracteres += coste;
+    }
+
+    if (grupo.length) grupos.push(grupo);
+
+    return grupos.slice(0, 10).map((campos, indice) => {
+        const hayOficial = campos.some(campo =>
+            campo.value.includes("Confirmado por Facepunch")
         );
 
-        return crearEmbed(
-            i === 0
-                ? "📰 RUSTLOGIX | Centro de actualizaciones"
-                : `📰 RUSTLOGIX | Actualizaciones (${i + 1})`,
-            i === 0
-                ? "Información del desarrollo de Rust, cambios de Staging y novedades oficiales de Facepunch."
-                : "Continuación de los cambios detectados.",
-            hayOficial ? COLORES.oficial : COLORES.principal,
-            grupo,
-            "RustLogix • Información de desarrollo de Rust"
-        );
+        const embed = new EmbedBuilder()
+            .setColor(
+                hayOficial
+                    ? COLORES.oficial
+                    : COLORES.principal
+            )
+            .setTitle(
+                indice === 0
+                    ? "📰 RUSTLOGIX | Cambios de Rust"
+                    : `📰 RUSTLOGIX | Cambios (${indice + 1})`
+            )
+            .setDescription(
+                "Cambios relevantes para los jugadores. Información oficial y novedades en pruebas."
+            )
+            .addFields(campos)
+            .setTimestamp()
+            .setFooter({
+                text: "RustLogix • Desarrollo de Rust"
+            });
+
+        if (calcularLongitudEmbed(embed) > 6000) {
+            throw new Error("Un embed supera los 6000 caracteres.");
+        }
+
+        return embed;
     });
 }
 
@@ -475,113 +417,119 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("updates")
         .setDescription(
-            "Consulta novedades, cambios y contenido próximo de Rust"
+            "Consulta cambios relevantes y novedades de Rust"
         ),
 
     async execute(interaction) {
         await interaction.deferReply();
 
         try {
-            console.log("🔎 RustLogix: consultando actualizaciones...");
+            console.log(
+                "🔎 RustLogix: consultando cambios relevantes de Rust..."
+            );
 
-            console.log("🧪 Consultando Staging...");
-            const staging = await Promise.allSettled([obtenerStaging()]);
-            console.log("🧪 Staging:", staging[0].status);
+            const [staging, oficial] = await Promise.allSettled([
+                obtenerStaging(),
+                obtenerCambiosOficiales()
+            ]);
 
-            console.log("🟢 Consultando Facepunch...");
-            const oficial = await Promise.allSettled([obtenerCambiosOficiales()]);
-            console.log("🟢 Facepunch:", oficial[0].status);
+            console.log("🧪 Staging:", staging.status);
+            console.log("🟢 Facepunch:", oficial.status);
 
-            console.log("📊 Consultando Game Data...");
-            const builds = await Promise.allSettled([obtenerDatosBuild()]);
-            console.log("📊 Game Data:", builds[0].status);
+            const cambios = [];
 
-            const resultados = [
-                staging[0],
-                oficial[0],
-                builds[0]
-            ];
+            if (staging.status === "fulfilled") {
+                cambios.push(...staging.value);
+            } else {
+                console.error(
+                    "❌ Error Staging:",
+                    staging.reason?.stack || staging.reason
+                );
+            }
 
-            const secciones = [];
+            if (oficial.status === "fulfilled") {
+                cambios.push(...oficial.value);
+            } else {
+                console.error(
+                    "❌ Error Facepunch:",
+                    oficial.reason?.stack || oficial.reason
+                );
+            }
 
-            resultados.forEach((resultado, indice) => {
-                if (resultado.status === "fulfilled") {
-                    secciones.push(...resultado.value);
-                } else {
-                    const fuentes = [
-                        "Staging",
-                        "Facepunch",
-                        "Game Data"
-                    ];
+            const unicos = eliminarDuplicados(cambios);
 
-                    console.error(
-                        `Error consultando ${fuentes[indice]}:`,
-                        resultado.reason?.message
-                    );
-                }
-            });
-
-            if (!secciones.length) {
+            if (!unicos.length) {
                 await interaction.editReply({
                     content:
-                        "⚠️ No pude obtener información de las fuentes de Rust.\n" +
-                        "Inténtalo nuevamente más tarde."
+                        "ℹ️ No encontré cambios relevantes para jugadores en las fuentes consultadas. Esto no significa necesariamente que no existan novedades; puede que las páginas no hayan publicado cambios que coincidan con los filtros."
                 });
 
                 return;
             }
 
-            const embeds = await prepararEmbeds(secciones);
+            console.log(
+                `📝 Cambios relevantes encontrados: ${unicos.length}`
+            );
+
+            const traducciones = await traducirTextos(
+                unicos.map(cambio => cambio.texto)
+            );
+
+            unicos.forEach((cambio, indice) => {
+                cambio.texto =
+                    traducciones[indice] || cambio.texto;
+
+                cambio.categoria =
+                    clasificarCambio(cambio.texto);
+            });
+
+            const ordenados = [
+                ...unicos.filter(cambio => cambio.tipo === "oficial"),
+                ...unicos.filter(cambio => cambio.tipo === "staging")
+            ];
+
+            const embeds = crearEmbeds(ordenados);
 
             if (!embeds.length) {
                 await interaction.editReply({
-                    content: "No hay cambios disponibles para mostrar."
+                    content:
+                        "ℹ️ No hay cambios disponibles para mostrar."
                 });
 
                 return;
             }
 
-            // Clasificación de fuentes y advertencias.
-            const resumen = new EmbedBuilder()
-                .setColor(COLORES.principal)
-                .setTitle("🔎 Estado de las fuentes")
-                .setDescription(
-                    [
-                        `🧪 Staging: ${resultados[0].status === "fulfilled" ? "Consultado" : "No disponible"}`,
-                        `🟢 Facepunch: ${resultados[1].status === "fulfilled" ? "Consultado" : "No disponible"}`,
-                        `📊 Builds: ${resultados[2].status === "fulfilled" ? "Consultado" : "No disponible"}`,
-                        "",
-                        "**Importante:** los cambios de Staging son experimentales. No significa que todos vayan a llegar al próximo Force Wipe.",
-                        "",
-                        `[Ver novedades de Staging](${FUENTES.staging})`,
-                        `[Ver cambios oficiales](${FUENTES.official})`,
-                        `[Ver diferencias entre builds](${FUENTES.gameData})`
-                    ].join("\n")
-                )
-                .setFooter({
-                    text: "RustLogix • Fuentes externas consultadas en tiempo real"
-                });
-
+            // Discord admite hasta 10 embeds por mensaje.
+            // Si hubiera más, se envían en mensajes adicionales.
             await interaction.editReply({
-                embeds: [
-                    ...embeds,
-                    resumen
-                ]
+                embeds: embeds.slice(0, 10)
             });
 
+            for (let i = 10; i < embeds.length; i += 10) {
+                await interaction.followUp({
+                    embeds: embeds.slice(i, i + 10)
+                });
+            }
+
             console.log(
-                `✅ /updates terminado: ${secciones.length} secciones.`
+                `✅ /updates terminado: ${ordenados.length} cambios relevantes.`
             );
 
         } catch (error) {
             console.error("❌ ERROR COMPLETO EN /updates:");
             console.error(error.stack || error);
 
-            await interaction.editReply({
-                content:
-                    "❌ No pude consultar las novedades de Rust. " +
-                    "Inténtalo nuevamente más tarde."
-            });
+            try {
+                await interaction.editReply({
+                    content:
+                        "❌ No pude consultar o publicar las novedades de Rust. Inténtalo nuevamente más tarde."
+                });
+            } catch (errorRespuesta) {
+                console.error(
+                    "❌ Error enviando respuesta:",
+                    errorRespuesta.message
+                );
+            }
         }
     }
 };
