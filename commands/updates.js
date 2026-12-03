@@ -389,18 +389,26 @@ function crearEmbed(titulo, descripcion, color, secciones, footer) {
     return embed;
 }
 
-// Prepara varios embeds para respetar los límites de Discord.
+// Prepara varios embeds respetando los límites de Discord.
 async function prepararEmbeds(secciones) {
     const elementos = [];
 
-    for (const seccion of secciones) {
-        for (const item of seccion.items) {
+    for (const seccion of (secciones || [])) {
+        for (const item of (seccion.items || [])) {
+            const texto = limitar(item, 850);
+
+            if (!texto) continue;
+
             elementos.push({
-                titulo: seccion.titulo,
-                tipo: seccion.tipo,
-                texto: limitar(item)
+                titulo: limitar(seccion.titulo || "Cambios de Rust", 100),
+                tipo: seccion.tipo || "cambios",
+                texto
             });
         }
+    }
+
+    if (!elementos.length) {
+        return [];
     }
 
     const traducciones = await traducirTextos(
@@ -408,22 +416,30 @@ async function prepararEmbeds(secciones) {
     );
 
     elementos.forEach((item, i) => {
-        item.texto = traducciones[i];
+        item.texto = limitar(traducciones[i] || item.texto, 850);
     });
 
     const grupos = [];
+    const MAX_CARACTERES_GRUPO = 4300;
+    const MAX_CAMPOS_GRUPO = 20;
 
     for (const elemento of elementos) {
         let grupo = grupos[grupos.length - 1];
 
-        const coste = elemento.texto.length + elemento.titulo.length;
+        const coste = elemento.titulo.length + elemento.texto.length;
+
+        const caracteresUsados = grupo
+            ? grupo.reduce((total, item) => {
+                return total +
+                    item.titulo.length +
+                    item.items.reduce((suma, texto) => suma + texto.length, 0);
+            }, 0)
+            : 0;
 
         if (
             !grupo ||
-            grupo.length >= 5 ||
-            grupo.reduce((total, item) => {
-                return total + item.texto.length + item.titulo.length;
-            }, 0) + coste > 4800
+            grupo.length >= MAX_CAMPOS_GRUPO ||
+            caracteresUsados + coste > MAX_CARACTERES_GRUPO
         ) {
             grupo = [];
             grupos.push(grupo);
@@ -469,22 +485,22 @@ module.exports = {
             console.log("🔎 RustLogix: consultando actualizaciones...");
 
             console.log("🧪 Consultando Staging...");
-const staging = await Promise.allSettled([obtenerStaging()]);
-console.log("🧪 Staging:", staging[0].status);
+            const staging = await Promise.allSettled([obtenerStaging()]);
+            console.log("🧪 Staging:", staging[0].status);
 
-console.log("🟢 Consultando Facepunch...");
-const oficial = await Promise.allSettled([obtenerCambiosOficiales()]);
-console.log("🟢 Facepunch:", oficial[0].status);
+            console.log("🟢 Consultando Facepunch...");
+            const oficial = await Promise.allSettled([obtenerCambiosOficiales()]);
+            console.log("🟢 Facepunch:", oficial[0].status);
 
-console.log("📊 Consultando Game Data...");
-const builds = await Promise.allSettled([obtenerDatosBuild()]);
-console.log("📊 Game Data:", builds[0].status);
+            console.log("📊 Consultando Game Data...");
+            const builds = await Promise.allSettled([obtenerDatosBuild()]);
+            console.log("📊 Game Data:", builds[0].status);
 
-const resultados = [
-    staging[0],
-    oficial[0],
-    builds[0]
-];
+            const resultados = [
+                staging[0],
+                oficial[0],
+                builds[0]
+            ];
 
             const secciones = [];
 
@@ -559,7 +575,7 @@ const resultados = [
 
         } catch (error) {
             console.error("❌ ERROR COMPLETO EN /updates:");
-console.error(error.stack || error);
+            console.error(error.stack || error);
 
             await interaction.editReply({
                 content:
