@@ -320,27 +320,11 @@ async function obtenerCambiosOficiales() {
         );
 }
 
-function calcularLongitudEmbed(embed) {
-    const datos = embed.toJSON();
-
-    let total = 0;
-
-    total += datos.title?.length || 0;
-    total += datos.description?.length || 0;
-    total += datos.footer?.text?.length || 0;
-    total += datos.author?.name?.length || 0;
-
-    for (const campo of datos.fields || []) {
-        total += campo.name?.length || 0;
-        total += campo.value?.length || 0;
-    }
-
-    return total;
-}
-
+// Cada embed se mantiene por debajo del límite individual.
+// Los embeds se enviarán en mensajes independientes.
 function crearEmbeds(cambios) {
-    const MAX_CARACTERES = 5200;
-    const MAX_CAMPOS = 20;
+    const MAX_CARACTERES = 4500;
+    const MAX_CAMPOS = 10;
 
     const grupos = [];
 
@@ -380,7 +364,7 @@ function crearEmbeds(cambios) {
 
     if (grupo.length) grupos.push(grupo);
 
-    return grupos.slice(0, 10).map((campos, indice) => {
+    return grupos.map((campos, indice) => {
         const hayOficial = campos.some(campo =>
             campo.value.includes("Confirmado por Facepunch")
         );
@@ -405,8 +389,22 @@ function crearEmbeds(cambios) {
                 text: "RustLogix • Desarrollo de Rust"
             });
 
-        if (calcularLongitudEmbed(embed) > 6000) {
-            throw new Error("Un embed supera los 6000 caracteres.");
+        const datos = embed.toJSON();
+
+        const total =
+            (datos.title?.length || 0) +
+            (datos.description?.length || 0) +
+            (datos.footer?.text?.length || 0) +
+            datos.fields.reduce(
+                (suma, campo) =>
+                    suma + campo.name.length + campo.value.length,
+                0
+            );
+
+        if (total > 6000) {
+            throw new Error(
+                `Embed ${indice + 1} supera los 6000 caracteres: ${total}`
+            );
         }
 
         return embed;
@@ -461,7 +459,7 @@ module.exports = {
             if (!unicos.length) {
                 await interaction.editReply({
                     content:
-                        "ℹ️ No encontré cambios relevantes para jugadores en las fuentes consultadas. Esto no significa necesariamente que no existan novedades; puede que las páginas no hayan publicado cambios que coincidan con los filtros."
+                        "ℹ️ No encontré cambios relevantes para jugadores en las fuentes consultadas. Esto no significa necesariamente que no existan novedades."
                 });
 
                 return;
@@ -499,20 +497,28 @@ module.exports = {
                 return;
             }
 
-            // Discord admite hasta 10 embeds por mensaje.
-            // Si hubiera más, se envían en mensajes adicionales.
+            console.log(
+                `📨 Preparando ${embeds.length} mensajes con ${ordenados.length} cambios.`
+            );
+
+            // IMPORTANTE:
+            // No enviar varios embeds juntos.
+            // Discord suma sus caracteres y aplica un límite
+            // de 6000 caracteres al mensaje completo.
+
             await interaction.editReply({
-                embeds: embeds.slice(0, 10)
+                embeds: [embeds[0]]
             });
 
-            for (let i = 10; i < embeds.length; i += 10) {
+            // Cada mensaje adicional contiene un solo embed.
+            for (let i = 1; i < embeds.length; i++) {
                 await interaction.followUp({
-                    embeds: embeds.slice(i, i + 10)
+                    embeds: [embeds[i]]
                 });
             }
 
             console.log(
-                `✅ /updates terminado: ${ordenados.length} cambios relevantes.`
+                `✅ /updates terminado: ${ordenados.length} cambios publicados en ${embeds.length} mensajes.`
             );
 
         } catch (error) {
