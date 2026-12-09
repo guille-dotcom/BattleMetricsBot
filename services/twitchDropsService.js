@@ -1,3 +1,4 @@
+
 // ============================================================
 // RUSTLOGIX - TWITCH DROPS SERVICE
 // Fuente oficial: https://twitch.facepunch.com/
@@ -181,7 +182,6 @@ function extraerDuracion(texto) {
     const valor = limpiarTexto(texto);
     if (!valor) return null;
 
-    // Primero intenta reconocer una duración aislada.
     let coincidencia = valor.match(
         /^(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)$/i
     );
@@ -199,8 +199,6 @@ function extraerDuracion(texto) {
         };
     }
 
-    // La web de Facepunch puede incluir la duración junto a otros textos
-    // (por ejemplo, "Watch for 1 Hour"). No dependemos de que sea el único texto.
     coincidencia = valor.match(
         /\b(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)\b/i
     );
@@ -218,7 +216,6 @@ function extraerDuracion(texto) {
         };
     }
 
-    // Formatos compactos: 1h, 30m o 1h 30m.
     coincidencia = valor.match(
         /(?:^|\b)(?:(\d+(?:\.\d+)?)\s*h(?:ours?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in(?:utes?)?)?)?(?:\b|$)/i
     );
@@ -340,10 +337,8 @@ function tieneMediosDeImagen($, elemento) {
 }
 
 function encontrarTarjeta($, nodo, duracionObjetivo) {
-    // Sube desde el nodo de duración hasta encontrar el contenedor más
-    // pequeño que tenga imagen y exactamente una duración reconocible.
-    // Esto evita capturar el bloque completo con varias recompensas.
     let actual = $(nodo);
+    let mejorTarjeta = null;
 
     for (let nivel = 0; nivel < 18; nivel++) {
         if (!actual || !actual.length) break;
@@ -357,13 +352,15 @@ function encontrarTarjeta($, nodo, duracionObjetivo) {
             (!duracionObjetivo ||
                 duraciones[0].texto === duracionObjetivo.texto)
         ) {
-            return actual;
+            mejorTarjeta = actual;
+        } else if (mejorTarjeta) {
+            break;
         }
 
         actual = actual.parent();
     }
 
-    return null;
+    return mejorTarjeta;
 }
 
 function obtenerEnlacesTwitch($, tarjeta) {
@@ -379,7 +376,11 @@ function obtenerEnlacesTwitch($, tarjeta) {
             if (!/(^|\.)twitch\.tv$/i.test(url.hostname)) return;
 
             const canal = url.pathname.split("/").filter(Boolean)[0];
-            if (!canal || /^(directory|downloads|settings|videos|p|search)$/i.test(canal)) {
+
+            if (
+                !canal ||
+                /^(directory|downloads|settings|videos|p|search)$/i.test(canal)
+            ) {
                 return;
             }
 
@@ -415,127 +416,153 @@ function normalizarNombreRecompensa(nombre) {
         .trim();
 }
 
+// ============================================================
+// NOMBRE DE LA RECOMPENSA
+// ============================================================
+
 function obtenerNombreRecompensa($, tarjeta, textoOriginal) {
     const selectores = [
+        "[data-reward-name]",
+        "[data-item-name]",
         ".drop-type",
         ".drop-box-footer .drop-type",
-        "[class*='drop-type']",
         "[class*='reward-name']",
         "[class*='item-name']",
-        "[data-reward-name]",
-        "[data-item-name]"
+        "[class*='drop-type']"
     ];
 
-    for (const selector of selectores) {
-        const nodo = tarjeta.find(selector).first();
-        const nombre = limpiarTexto(
-            nodo.attr("data-reward-name") ||
-            nodo.attr("data-item-name") ||
-            nodo.text()
-        );
+    const nombreValido = valor => {
+        const limpio = normalizarNombreRecompensa(valor);
 
-        if (nombre) {
-            const limpio = normalizarNombreRecompensa(nombre);
-            if (limpio && !/^Team\s+/i.test(limpio)) return limpio;
+        if (!limpio || limpio.length > 65) return null;
+
+        if (
+            /^Team\s+/i.test(limpio) ||
+            /^(watch|watching|available|getting|drops|hours?|minutes?|twitchrivals)$/i.test(limpio) ||
+            /^(sort by|online random|coming soon|very soon|upcoming|live now)$/i.test(limpio) ||
+            /twitch\.tv/i.test(limpio)
+        ) {
+            return null;
+        }
+
+        return limpio;
+    };
+
+    // Prioridad: atributos específicos y selectores de recompensa.
+    for (const selector of selectores) {
+        const nodos = tarjeta.find(selector).toArray();
+
+        for (const elemento of nodos) {
+            const nodo = $(elemento);
+
+            const candidatos = [
+                nodo.attr("data-reward-name"),
+                nodo.attr("data-item-name"),
+                nodo.text()
+            ];
+
+            for (const candidato of candidatos) {
+                const nombre = nombreValido(candidato);
+                if (nombre) return nombre;
+            }
         }
     }
 
-    // Algunos bloques no muestran el nombre como texto: el nombre del
-    // objeto viene en el alt/title de la imagen o en el nombre del archivo.
-    let nombreImagen = null;
+    // No se utilizan alt, title ni aria-label genéricos:
+    // pueden contener nombres de streamers o metadatos de vídeos.
+    let nombreArchivo = null;
 
-    tarjeta.find("img, video[poster], [data-image], [data-poster]").each((_, elemento) => {
-        if (nombreImagen) return;
-
-        const nodo = $(elemento);
-        const candidatos = [
-            nodo.attr("alt"),
-            nodo.attr("title"),
-            nodo.attr("aria-label"),
-            nodo.attr("data-reward-name"),
-            nodo.attr("data-item-name")
-        ];
-
-        for (const candidato of candidatos) {
-            const valor = normalizarNombreRecompensa(candidato || "");
-            if (valor && !/^Team\s+/i.test(valor) && valor.length <= 65) {
-                nombreImagen = valor;
-                return;
-            }
-        }
+    tarjeta.find("img, [data-image], [data-image-url]").each((_, elemento) => {
+        if (nombreArchivo) return;
 
         const media = obtenerUrlMedia($, elemento);
-        if (media) {
-            try {
-                const archivo = decodeURIComponent(
-                    new URL(media).pathname.split("/").pop() || ""
-                );
-                const valor = normalizarNombreRecompensa(archivo);
-                if (
-                    valor &&
-                    valor.length <= 65 &&
-                    !/^(image|thumbnail|preview|default|drop)$/i.test(valor)
-                ) {
-                    nombreImagen = valor;
-                }
-            } catch {
-                // Se ignora un nombre de archivo no interpretable.
+        if (!media) return;
+
+        try {
+            const archivo = decodeURIComponent(
+                new URL(media).pathname.split("/").pop() || ""
+            );
+
+            const sinExtension = archivo.replace(
+                /\.(jpg|jpeg|png|webp)$/i,
+                ""
+            );
+
+            const nombre = nombreValido(sinExtension);
+
+            if (
+                nombre &&
+                !/^(image|thumbnail|preview|default|drop|avatar|profile)$/i.test(nombre)
+            ) {
+                nombreArchivo = nombre;
             }
+        } catch {
+            // Se ignora un nombre de archivo no válido.
         }
     });
 
-    if (nombreImagen) return nombreImagen;
+    if (nombreArchivo) return nombreArchivo;
 
+    // Último recurso: texto visible de la tarjeta.
     const lineas = String(textoOriginal || "")
-        .split(/\n|(?<=\s{2})/)
+        .split(/\n/)
         .map(limpiarTexto)
         .filter(Boolean);
 
     for (const linea of lineas) {
         const sinDuracion = obtenerTextoSinDuracion(linea);
-        const limpio = normalizarNombreRecompensa(sinDuracion);
+        const nombre = nombreValido(sinDuracion);
 
-        if (
-            limpio &&
-            limpio.length <= 65 &&
-            !/^Team\s+/i.test(limpio) &&
-            !/twitch\.tv|watch|watching|available|getting|drops|general|streamer/i.test(limpio)
-        ) {
-            return limpio;
-        }
+        if (nombre) return nombre;
     }
 
     return null;
 }
+
 function obtenerNombreEquipo(texto) {
-    const coincidencia = limpiarTexto(texto).match(/\bTeam\s+([A-Za-z0-9_.-]+)/i);
-    return coincidencia ? `Team ${coincidencia[1]}` : null;
+    const coincidencia = limpiarTexto(texto).match(
+        /\bTeam\s+([A-Za-z0-9_.-]+)/i
+    );
+
+    return coincidencia
+        ? `Team ${coincidencia[1]}`
+        : null;
 }
+
+// ============================================================
+// EXTRACCIÓN Y DEDUPLICACIÓN DE RECOMPENSAS
+// ============================================================
 
 function extraerTarjetas($, inicioOrden, finOrden) {
     const recompensas = [];
-    const duplicados = new Set();
+    const tarjetasProcesadas = new Set();
+    const recompensasPorClave = new Map();
+
     const elementos = $("body *").toArray();
 
     elementos.forEach((elemento, indice) => {
         elemento.__dropsOrder = indice;
     });
 
-    // No se limita a nodos hoja: algunos diseños separan número y unidad
-    // en spans distintos, mientras otros ponen la duración en un contenedor.
     for (const elemento of elementos) {
-        const nodo = $(elemento);
         const orden = obtenerOrden(elemento);
 
         if (orden <= inicioOrden || orden >= finOrden) continue;
 
+        const nodo = $(elemento);
         const duracionesNodo = extraerDuracionesEnTexto(nodo.text());
+
         if (duracionesNodo.length !== 1) continue;
 
         const duracion = duracionesNodo[0];
         const tarjeta = encontrarTarjeta($, elemento, duracion);
 
         if (!tarjeta || !tarjeta.length) continue;
+
+        const elementoTarjeta = tarjeta.get(0);
+
+        if (tarjetasProcesadas.has(elementoTarjeta)) continue;
+        tarjetasProcesadas.add(elementoTarjeta);
 
         const textoOriginal = limpiarTexto(tarjeta.text());
         const sinRevelar = esDropSinRevelar(textoOriginal);
@@ -544,7 +571,7 @@ function extraerTarjetas($, inicioOrden, finOrden) {
         const equipo = obtenerNombreEquipo(textoOriginal);
         const streamerPrincipal = enlacesTwitch[0] || null;
 
-        let nombre = sinRevelar
+        const nombre = sinRevelar
             ? "Próximamente"
             : obtenerNombreRecompensa($, tarjeta, textoOriginal);
 
@@ -557,31 +584,76 @@ function extraerTarjetas($, inicioOrden, finOrden) {
             continue;
         }
 
-        const imagen = sinRevelar ? null : obtenerImagenTarjeta($, tarjeta);
-        const esDropDeEquipo = Boolean(equipo && enlacesTwitch.length);
+        const imagen = sinRevelar
+            ? null
+            : obtenerImagenTarjeta($, tarjeta);
+
+        const esDropDeEquipo = Boolean(
+            equipo && enlacesTwitch.length
+        );
 
         const recompensa = {
             nombre,
             streamer: esDropDeEquipo
                 ? equipo
                 : streamerPrincipal?.nombre || null,
+
             streamerUrl: esDropDeEquipo
                 ? null
                 : streamerPrincipal?.url || null,
-            equipo: esDropDeEquipo ? equipo : null,
-            participantes: esDropDeEquipo ? enlacesTwitch : [],
+
+            equipo: esDropDeEquipo
+                ? equipo
+                : null,
+
+            participantes: esDropDeEquipo
+                ? enlacesTwitch
+                : [],
+
             tiempo: duracion.texto,
             imagen
         };
 
+        const identidad = recompensa.equipo
+            ? recompensa.equipo.toLowerCase()
+            : recompensa.streamerUrl
+                ? recompensa.streamerUrl.toLowerCase()
+                : "general";
+
         const clave = [
             recompensa.nombre.toLowerCase(),
-            recompensa.tiempo,
-            recompensa.equipo || recompensa.streamerUrl || ""
-        ].join("-");
+            recompensa.tiempo.toLowerCase(),
+            identidad
+        ].join("|");
 
-        if (duplicados.has(clave)) continue;
-        duplicados.add(clave);
+        const existente = recompensasPorClave.get(clave);
+
+        if (existente) {
+            if (recompensa.participantes.length) {
+                const participantesExistentes = new Set(
+                    existente.participantes.map(p =>
+                        p.url.toLowerCase()
+                    )
+                );
+
+                for (const participante of recompensa.participantes) {
+                    const url = participante.url.toLowerCase();
+
+                    if (!participantesExistentes.has(url)) {
+                        existente.participantes.push(participante);
+                        participantesExistentes.add(url);
+                    }
+                }
+            }
+
+            if (!existente.imagen && recompensa.imagen) {
+                existente.imagen = recompensa.imagen;
+            }
+
+            continue;
+        }
+
+        recompensasPorClave.set(clave, recompensa);
         recompensas.push(recompensa);
     }
 
@@ -686,7 +758,8 @@ function extraerDatosCampana($, textoCompleto) {
 
     let numero = null;
     let anfitrion = null;
-    const textoCabecera = encabezadoCampana?.texto || limpiarTexto($("h1").first().text()) || "";
+    const textoCabecera = encabezadoCampana?.texto ||
+        limpiarTexto($("h1").first().text()) || "";
 
     const coincidenciaCabecera = textoCabecera.match(
         /Twitch\s*Drops\s*(?:Round\s*)?#?\s*(\d+)\s*Hosted\s*by\s+(.+?)(?=Base Invaders|General Drops|Streamer Drops|$)/i
@@ -832,10 +905,14 @@ async function obtenerDropsOficiales() {
         const duracionesDetectadas = $("body *")
             .toArray()
             .map(elemento => limpiarTexto($(elemento).text()))
-            .filter(texto => /\b\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\b/i.test(texto))
+            .filter(texto =>
+                /\b\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\b/i.test(texto)
+            )
             .slice(0, 12);
 
-        const imagenesDetectadas = $("img, video[poster], [data-image], [data-thumbnail], [style*='background-image']").length;
+        const imagenesDetectadas = $(
+            "img, video[poster], [data-image], [data-thumbnail], [style*='background-image']"
+        ).length;
 
         console.error("❌ Diagnóstico de Twitch Drops sin recompensas:", {
             url: respuesta.request?.res?.responseUrl || FACEPUNCH_URL,
@@ -883,7 +960,13 @@ async function obtenerDropsOficiales() {
             tiempo,
             imagen: Boolean(imagen)
         })),
-        streamers: streamers.map(({ nombre, streamer, streamerUrl, tiempo, imagen }) => ({
+        streamers: streamers.map(({
+            nombre,
+            streamer,
+            streamerUrl,
+            tiempo,
+            imagen
+        }) => ({
             nombre,
             streamer,
             streamerUrl,
@@ -897,9 +980,9 @@ async function obtenerDropsOficiales() {
         ...datos
     };
 }
+
 // ============================================================
 // CUENTA REGRESIVA PARA DISCORD
-// Se calcula con las fechas oficiales de Facepunch.
 // ============================================================
 
 function crearCampoCuentaRegresiva(datos) {
@@ -1025,7 +1108,7 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
         .setTitle(titulo.slice(0, 256))
         .setURL(
             recompensa.streamerUrl ||
-            (participantes[0]?.url) ||
+            participantes[0]?.url ||
             FACEPUNCH_URL
         )
         .setDescription(
@@ -1063,13 +1146,16 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
         .setTimestamp(new Date(datos.consultado));
 
     if (participantes.length) {
-        // Discord limita cada campo a 1024 caracteres.
         const bloques = [];
         let bloque = "";
 
         for (const participante of participantes) {
-            const linea = `[${escaparMarkdown(participante.nombre)}](${participante.url})`;
-            const siguiente = bloque ? `${bloque} · ${linea}` : linea;
+            const linea =
+                `[${escaparMarkdown(participante.nombre)}](${participante.url})`;
+
+            const siguiente = bloque
+                ? `${bloque} · ${linea}`
+                : linea;
 
             if (siguiente.length > 1000) {
                 if (bloque) bloques.push(bloque);
@@ -1078,6 +1164,7 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
                 bloque = siguiente;
             }
         }
+
         if (bloque) bloques.push(bloque);
 
         bloques.slice(0, 3).forEach((valor, indice) => {
@@ -1152,7 +1239,6 @@ function crearEmbedDrops(datos) {
 
 // ============================================================
 // FIRMA DE CAMPAÑA
-// Se cambia cada minuto para refrescar la cuenta regresiva.
 // ============================================================
 
 function firmaCampana(datos) {
