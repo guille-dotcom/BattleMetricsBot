@@ -124,6 +124,11 @@ function obtenerImagenTarjeta($, tarjeta) {
 
     let imagen = null;
 
+    if (tarjeta.is(selectores)) {
+        const url = obtenerUrlMedia($, tarjeta.get(0));
+        if (url && esImagenValida(url)) imagen = url;
+    }
+
     tarjeta.find(selectores).each((_, elemento) => {
         if (imagen) return;
 
@@ -174,7 +179,9 @@ function formatearRangoFechas(datos) {
 
 function extraerDuracion(texto) {
     const valor = limpiarTexto(texto);
+    if (!valor) return null;
 
+    // Primero intenta reconocer una duración aislada.
     let coincidencia = valor.match(
         /^(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)$/i
     );
@@ -192,8 +199,28 @@ function extraerDuracion(texto) {
         };
     }
 
+    // La web de Facepunch puede incluir la duración junto a otros textos
+    // (por ejemplo, "Watch for 1 Hour"). No dependemos de que sea el único texto.
     coincidencia = valor.match(
-        /^(?:(\d+(?:\.\d+)?)\s*h(?:ours?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in(?:utes?)?)?)?$/i
+        /\b(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)\b/i
+    );
+
+    if (coincidencia) {
+        const cantidad = Number(coincidencia[1]);
+        const unidad = /^(minutes?|mins?)$/i.test(coincidencia[2])
+            ? "min"
+            : "h";
+
+        return {
+            cantidad,
+            unidad,
+            texto: `${cantidad} ${unidad}`
+        };
+    }
+
+    // Formatos compactos: 1h, 30m o 1h 30m.
+    coincidencia = valor.match(
+        /(?:^|\b)(?:(\d+(?:\.\d+)?)\s*h(?:ours?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in(?:utes?)?)?)?(?:\b|$)/i
     );
 
     if (
@@ -225,6 +252,25 @@ function extraerDuracion(texto) {
     }
 
     return null;
+}
+
+function extraerDuracionesEnTexto(texto) {
+    const valor = limpiarTexto(texto);
+    const resultados = [];
+
+    const expresiones = [
+        /\b\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\b/gi,
+        /\b\d+(?:\.\d+)?\s*[hm]\b/gi
+    ];
+
+    for (const expresion of expresiones) {
+        for (const coincidencia of valor.matchAll(expresion)) {
+            const duracion = extraerDuracion(coincidencia[0]);
+            if (duracion) resultados.push(duracion);
+        }
+    }
+
+    return resultados;
 }
 
 function obtenerTextoSinDuracion(texto) {
@@ -293,30 +339,31 @@ function tieneMediosDeImagen($, elemento) {
     ].join(", ")).length > 0;
 }
 
-function encontrarTarjeta($, nodo) {
-    // Busca el contenedor más cercano que reúna duración e imagen.
-    // No limita el texto a 350 caracteres: los equipos pueden incluir
-    // muchos participantes y sus enlaces de Twitch.
+function encontrarTarjeta($, nodo, duracionObjetivo) {
+    // Sube desde el nodo de duración hasta encontrar el contenedor más
+    // pequeño que tenga imagen y exactamente una duración reconocible.
+    // Esto evita capturar el bloque completo con varias recompensas.
     let actual = $(nodo);
-    let mejor = null;
 
-    for (let nivel = 0; nivel < 14; nivel++) {
+    for (let nivel = 0; nivel < 18; nivel++) {
         if (!actual || !actual.length) break;
 
-        const tieneDuracion = extraerDuracion(actual.text()) !== null;
+        const duraciones = extraerDuracionesEnTexto(actual.text());
         const tieneImagen = tieneMediosDeImagen($, actual);
 
-        if (tieneDuracion && tieneImagen) {
-            mejor = actual;
-            // El primer contenedor que cumple ambas condiciones es
-            // normalmente la tarjeta individual del drop.
-            break;
+        if (
+            tieneImagen &&
+            duraciones.length === 1 &&
+            (!duracionObjetivo ||
+                duraciones[0].texto === duracionObjetivo.texto)
+        ) {
+            return actual;
         }
 
         actual = actual.parent();
     }
 
-    return mejor;
+    return null;
 }
 
 function obtenerEnlacesTwitch($, tarjeta) {
@@ -460,7 +507,6 @@ function obtenerNombreRecompensa($, tarjeta, textoOriginal) {
 
     return null;
 }
-
 function obtenerNombreEquipo(texto) {
     const coincidencia = limpiarTexto(texto).match(/\bTeam\s+([A-Za-z0-9_.-]+)/i);
     return coincidencia ? `Team ${coincidencia[1]}` : null;
@@ -475,17 +521,20 @@ function extraerTarjetas($, inicioOrden, finOrden) {
         elemento.__dropsOrder = indice;
     });
 
+    // No se limita a nodos hoja: algunos diseños separan número y unidad
+    // en spans distintos, mientras otros ponen la duración en un contenedor.
     for (const elemento of elementos) {
         const nodo = $(elemento);
-        if (nodo.children().length > 0) continue;
-
-        const duracion = extraerDuracion(nodo.text());
-        if (!duracion) continue;
-
         const orden = obtenerOrden(elemento);
+
         if (orden <= inicioOrden || orden >= finOrden) continue;
 
-        const tarjeta = encontrarTarjeta($, elemento);
+        const duracionesNodo = extraerDuracionesEnTexto(nodo.text());
+        if (duracionesNodo.length !== 1) continue;
+
+        const duracion = duracionesNodo[0];
+        const tarjeta = encontrarTarjeta($, elemento, duracion);
+
         if (!tarjeta || !tarjeta.length) continue;
 
         const textoOriginal = limpiarTexto(tarjeta.text());
@@ -499,9 +548,8 @@ function extraerTarjetas($, inicioOrden, finOrden) {
             ? "Próximamente"
             : obtenerNombreRecompensa($, tarjeta, textoOriginal);
 
-        // Si el texto del contenedor es solo el nombre del equipo,
-        // no se publica como si fuera el objeto del juego.
         if (!nombre || nombre.length > 65) continue;
+
         if (
             /^(watch|watching|available|getting|drops|hours?|minutes?|twitchrivals)$/i.test(nombre) ||
             /^(sort by|online random|coming soon|very soon|upcoming|live now)$/i.test(nombre)
@@ -539,6 +587,7 @@ function extraerTarjetas($, inicioOrden, finOrden) {
 
     return recompensas;
 }
+
 // ============================================================
 // FECHAS OFICIALES DE FACEPUNCH
 // ============================================================
@@ -780,7 +829,32 @@ async function obtenerDropsOficiales() {
     const campana = extraerDatosCampana($, textoCompleto);
 
     if (!generales.length && !streamers.length) {
-        throw new Error("No se pudieron identificar las recompensas oficiales.");
+        const duracionesDetectadas = $("body *")
+            .toArray()
+            .map(elemento => limpiarTexto($(elemento).text()))
+            .filter(texto => /\b\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\b/i.test(texto))
+            .slice(0, 12);
+
+        const imagenesDetectadas = $("img, video[poster], [data-image], [data-thumbnail], [style*='background-image']").length;
+
+        console.error("❌ Diagnóstico de Twitch Drops sin recompensas:", {
+            url: respuesta.request?.res?.responseUrl || FACEPUNCH_URL,
+            tituloPagina: limpiarTexto($("title").first().text()),
+            encabezados: $("h1, h2, h3, h4, [role='heading']")
+                .toArray()
+                .map(elemento => limpiarTexto($(elemento).text()))
+                .filter(Boolean)
+                .slice(0, 20),
+            cantidadElementos: $("body *").length,
+            cantidadImagenes: imagenesDetectadas,
+            ejemplosDuracion: duracionesDetectadas,
+            textoInicial: textoCompleto.slice(0, 1200)
+        });
+
+        throw new Error(
+            "No se pudieron identificar las recompensas oficiales. " +
+            "Revisa el diagnóstico anterior: puede haber cambiado el HTML de Facepunch."
+        );
     }
 
     const datos = {
