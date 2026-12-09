@@ -1,8 +1,7 @@
-
- // ============================================================
- // RUSTLOGIX - TWITCH DROPS SERVICE
- // Fuente oficial: https://twitch.facepunch.com/
- // ============================================================
+// ============================================================
+// RUSTLOGIX - TWITCH DROPS SERVICE
+// Fuente oficial: https://twitch.facepunch.com/
+// ============================================================
 
 const axios = require("axios");
 const cheerio = require("cheerio");
@@ -12,7 +11,7 @@ const { iniciarVigilanciaStreamers } = require("./twitchStreamerDropWatcher");
 
 const FACEPUNCH_URL = "https://twitch.facepunch.com/";
 const INTERVALO_REVISION = 60 * 1000;
-const MAX_DROPS_POR_PUBLICACION = 10;
+const MAX_DROPS_POR_PUBLICACION = 30;
 const ZONA_HORARIA = "America/Santiago";
 
 let cliente = null;
@@ -295,65 +294,78 @@ function tieneMediosDeImagen($, elemento) {
 }
 
 function encontrarTarjeta($, nodo) {
+    // Busca el contenedor más cercano que reúna duración e imagen.
+    // No limita el texto a 350 caracteres: los equipos pueden incluir
+    // muchos participantes y sus enlaces de Twitch.
     let actual = $(nodo);
-    let tarjetaConImagen = null;
-    let tarjetaConEnlace = null;
+    let mejor = null;
 
-    for (let nivel = 0; nivel < 12; nivel++) {
+    for (let nivel = 0; nivel < 14; nivel++) {
         if (!actual || !actual.length) break;
 
-        const texto = limpiarTexto(actual.text());
+        const tieneDuracion = extraerDuracion(actual.text()) !== null;
+        const tieneImagen = tieneMediosDeImagen($, actual);
 
-        if (texto.length > 0 && texto.length <= 350) {
-            if (!tarjetaConEnlace && actual.find("a[href]").length > 0) {
-                tarjetaConEnlace = actual;
-            }
-
-            if (tieneMediosDeImagen($, actual)) {
-                tarjetaConImagen = actual;
-                if (nivel >= 2) break;
-            }
+        if (tieneDuracion && tieneImagen) {
+            mejor = actual;
+            // El primer contenedor que cumple ambas condiciones es
+            // normalmente la tarjeta individual del drop.
+            break;
         }
 
         actual = actual.parent();
     }
 
-    return tarjetaConImagen || tarjetaConEnlace;
+    return mejor;
 }
 
-function obtenerEnlaceStreamer($, tarjeta) {
-    let resultado = null;
+function obtenerEnlacesTwitch($, tarjeta) {
+    const resultados = [];
+    const vistos = new Set();
 
     tarjeta.find("a[href]").each((_, enlace) => {
-        if (resultado) return;
-
         const href = convertirUrl($(enlace).attr("href"));
-        const nombre = limpiarTexto($(enlace).text());
-
-        if (!href || !nombre) return;
+        if (!href) return;
 
         try {
             const url = new URL(href);
-
             if (!/(^|\.)twitch\.tv$/i.test(url.hostname)) return;
 
-            if (/\/(directory|downloads|settings|videos|p|search)(\/|$)/i.test(url.pathname)) {
+            const canal = url.pathname.split("/").filter(Boolean)[0];
+            if (!canal || /^(directory|downloads|settings|videos|p|search)$/i.test(canal)) {
                 return;
             }
 
-            const canal = url.pathname.split("/").filter(Boolean)[0];
-            if (!canal) return;
+            const urlCanal = `https://www.twitch.tv/${canal}`;
+            const clave = urlCanal.toLowerCase();
 
-            resultado = {
-                nombre,
-                url: `https://www.twitch.tv/${canal}`
-            };
+            if (vistos.has(clave)) return;
+            vistos.add(clave);
+
+            resultados.push({
+                nombre: limpiarTexto($(enlace).text()) || canal,
+                url: urlCanal
+            });
         } catch {
             return;
         }
     });
 
-    return resultado;
+    return resultados;
+}
+
+function obtenerEnlaceStreamer($, tarjeta) {
+    return obtenerEnlacesTwitch($, tarjeta)[0] || null;
+}
+
+function normalizarNombreRecompensa(nombre) {
+    return limpiarTexto(nombre)
+        .replace(/^image:\s*/i, "")
+        .replace(/^TwitchRivals\s*[:\-]?\s*/i, "")
+        .replace(/^Team\s+[^:–—-]+\s*[:–—-]\s*/i, "")
+        .replace(/\.(jpg|jpeg|png|webp)$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
 }
 
 function obtenerNombreRecompensa($, tarjeta, textoOriginal) {
@@ -362,23 +374,96 @@ function obtenerNombreRecompensa($, tarjeta, textoOriginal) {
         ".drop-box-footer .drop-type",
         "[class*='drop-type']",
         "[class*='reward-name']",
-        "[class*='item-name']"
+        "[class*='item-name']",
+        "[data-reward-name]",
+        "[data-item-name]"
     ];
 
     for (const selector of selectores) {
-        const nombre = limpiarTexto(tarjeta.find(selector).first().text());
+        const nodo = tarjeta.find(selector).first();
+        const nombre = limpiarTexto(
+            nodo.attr("data-reward-name") ||
+            nodo.attr("data-item-name") ||
+            nodo.text()
+        );
 
         if (nombre) {
-            return nombre
-                .replace(/^image:\s*/i, "")
-                .replace(/^TwitchRivals\s+/i, "")
-                .trim();
+            const limpio = normalizarNombreRecompensa(nombre);
+            if (limpio && !/^Team\s+/i.test(limpio)) return limpio;
         }
     }
 
-    return obtenerTextoSinDuracion(textoOriginal)
-        .replace(/^image:\s*/i, "")
-        .trim();
+    // Algunos bloques no muestran el nombre como texto: el nombre del
+    // objeto viene en el alt/title de la imagen o en el nombre del archivo.
+    let nombreImagen = null;
+
+    tarjeta.find("img, video[poster], [data-image], [data-poster]").each((_, elemento) => {
+        if (nombreImagen) return;
+
+        const nodo = $(elemento);
+        const candidatos = [
+            nodo.attr("alt"),
+            nodo.attr("title"),
+            nodo.attr("aria-label"),
+            nodo.attr("data-reward-name"),
+            nodo.attr("data-item-name")
+        ];
+
+        for (const candidato of candidatos) {
+            const valor = normalizarNombreRecompensa(candidato || "");
+            if (valor && !/^Team\s+/i.test(valor) && valor.length <= 65) {
+                nombreImagen = valor;
+                return;
+            }
+        }
+
+        const media = obtenerUrlMedia($, elemento);
+        if (media) {
+            try {
+                const archivo = decodeURIComponent(
+                    new URL(media).pathname.split("/").pop() || ""
+                );
+                const valor = normalizarNombreRecompensa(archivo);
+                if (
+                    valor &&
+                    valor.length <= 65 &&
+                    !/^(image|thumbnail|preview|default|drop)$/i.test(valor)
+                ) {
+                    nombreImagen = valor;
+                }
+            } catch {
+                // Se ignora un nombre de archivo no interpretable.
+            }
+        }
+    });
+
+    if (nombreImagen) return nombreImagen;
+
+    const lineas = String(textoOriginal || "")
+        .split(/\n|(?<=\s{2})/)
+        .map(limpiarTexto)
+        .filter(Boolean);
+
+    for (const linea of lineas) {
+        const sinDuracion = obtenerTextoSinDuracion(linea);
+        const limpio = normalizarNombreRecompensa(sinDuracion);
+
+        if (
+            limpio &&
+            limpio.length <= 65 &&
+            !/^Team\s+/i.test(limpio) &&
+            !/twitch\.tv|watch|watching|available|getting|drops|general|streamer/i.test(limpio)
+        ) {
+            return limpio;
+        }
+    }
+
+    return null;
+}
+
+function obtenerNombreEquipo(texto) {
+    const coincidencia = limpiarTexto(texto).match(/\bTeam\s+([A-Za-z0-9_.-]+)/i);
+    return coincidencia ? `Team ${coincidencia[1]}` : null;
 }
 
 function extraerTarjetas($, inicioOrden, finOrden) {
@@ -392,7 +477,6 @@ function extraerTarjetas($, inicioOrden, finOrden) {
 
     for (const elemento of elementos) {
         const nodo = $(elemento);
-
         if (nodo.children().length > 0) continue;
 
         const duracion = extraerDuracion(nodo.text());
@@ -407,56 +491,54 @@ function extraerTarjetas($, inicioOrden, finOrden) {
         const textoOriginal = limpiarTexto(tarjeta.text());
         const sinRevelar = esDropSinRevelar(textoOriginal);
 
-        let streamer = null;
-        let streamerUrl = null;
-        let nombre = null;
-        let imagen = null;
+        const enlacesTwitch = obtenerEnlacesTwitch($, tarjeta);
+        const equipo = obtenerNombreEquipo(textoOriginal);
+        const streamerPrincipal = enlacesTwitch[0] || null;
 
-        if (sinRevelar) {
-            nombre = "Próximamente";
-        } else {
-            const enlaceStreamer = obtenerEnlaceStreamer($, tarjeta);
+        let nombre = sinRevelar
+            ? "Próximamente"
+            : obtenerNombreRecompensa($, tarjeta, textoOriginal);
 
-            if (enlaceStreamer) {
-                streamer = enlaceStreamer.nombre;
-                streamerUrl = enlaceStreamer.url;
-            }
-
-            nombre = obtenerNombreRecompensa($, tarjeta, textoOriginal);
-
-            if (
-                !nombre ||
-                nombre.length > 65 ||
-                /^(watch|watching|available|getting|drops|hours?|minutes?|twitchrivals)$/i.test(nombre) ||
-                /^(sort by|online random|coming soon|very soon|upcoming|live now)$/i.test(nombre)
-            ) {
-                continue;
-            }
-
-            imagen = obtenerImagenTarjeta($, tarjeta);
+        // Si el texto del contenedor es solo el nombre del equipo,
+        // no se publica como si fuera el objeto del juego.
+        if (!nombre || nombre.length > 65) continue;
+        if (
+            /^(watch|watching|available|getting|drops|hours?|minutes?|twitchrivals)$/i.test(nombre) ||
+            /^(sort by|online random|coming soon|very soon|upcoming|live now)$/i.test(nombre)
+        ) {
+            continue;
         }
 
+        const imagen = sinRevelar ? null : obtenerImagenTarjeta($, tarjeta);
+        const esDropDeEquipo = Boolean(equipo && enlacesTwitch.length);
+
+        const recompensa = {
+            nombre,
+            streamer: esDropDeEquipo
+                ? equipo
+                : streamerPrincipal?.nombre || null,
+            streamerUrl: esDropDeEquipo
+                ? null
+                : streamerPrincipal?.url || null,
+            equipo: esDropDeEquipo ? equipo : null,
+            participantes: esDropDeEquipo ? enlacesTwitch : [],
+            tiempo: duracion.texto,
+            imagen
+        };
+
         const clave = [
-            nombre.toLowerCase(),
-            duracion.texto,
-            streamerUrl || ""
+            recompensa.nombre.toLowerCase(),
+            recompensa.tiempo,
+            recompensa.equipo || recompensa.streamerUrl || ""
         ].join("-");
 
         if (duplicados.has(clave)) continue;
         duplicados.add(clave);
-
-        recompensas.push({
-            nombre,
-            streamer,
-            streamerUrl,
-            tiempo: duracion.texto,
-            imagen
-        });
+        recompensas.push(recompensa);
     }
 
     return recompensas;
 }
-
 // ============================================================
 // FECHAS OFICIALES DE FACEPUNCH
 // ============================================================
@@ -555,7 +637,7 @@ function extraerDatosCampana($, textoCompleto) {
 
     let numero = null;
     let anfitrion = null;
-    const textoCabecera = encabezadoCampana?.texto || textoCompleto;
+    const textoCabecera = encabezadoCampana?.texto || limpiarTexto($("h1").first().text()) || "";
 
     const coincidenciaCabecera = textoCabecera.match(
         /Twitch\s*Drops\s*(?:Round\s*)?#?\s*(\d+)\s*Hosted\s*by\s+(.+?)(?=Base Invaders|General Drops|Streamer Drops|$)/i
@@ -567,7 +649,7 @@ function extraerDatosCampana($, textoCompleto) {
     }
 
     if (!numero) {
-        const coincidencia = textoCompleto.match(
+        const coincidencia = textoCabecera.match(
             /Twitch\s*Drops\s*(?:Round\s*)?#?\s*(\d+)/i
         );
 
@@ -575,7 +657,7 @@ function extraerDatosCampana($, textoCompleto) {
     }
 
     if (!anfitrion) {
-        const coincidencia = textoCompleto.match(
+        const coincidencia = textoCabecera.match(
             /Twitch\s*Drops\s*(?:Round\s*)?#?\s*\d+\s*Hosted\s*by\s+(.+?)(?=Base Invaders|General Drops|Streamer Drops|$)/i
         );
 
@@ -741,7 +823,6 @@ async function obtenerDropsOficiales() {
         ...datos
     };
 }
-
 // ============================================================
 // CUENTA REGRESIVA PARA DISCORD
 // Se calcula con las fechas oficiales de Facepunch.
@@ -856,16 +937,27 @@ function crearEmbedSeccion(titulo, descripcion, datos) {
 
 function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
     const proximamente = /^Próximamente$/i.test(recompensa.nombre);
+    const equipo = recompensa.equipo || null;
+    const participantes = Array.isArray(recompensa.participantes)
+        ? recompensa.participantes
+        : [];
+
+    const titulo = equipo
+        ? `🎮 ${recompensa.nombre} — ${equipo}`
+        : `${esStreamer ? "🎮" : "🎁"} ${recompensa.nombre}`;
 
     const embed = new EmbedBuilder()
         .setColor(esStreamer ? 0x6441a5 : 0x9146ff)
-        .setTitle(`${esStreamer ? "🎮" : "🎁"} ${recompensa.nombre}`)
-        .setURL(esStreamer && recompensa.streamerUrl
-            ? recompensa.streamerUrl
-            : FACEPUNCH_URL)
+        .setTitle(titulo.slice(0, 256))
+        .setURL(
+            recompensa.streamerUrl ||
+            (participantes[0]?.url) ||
+            FACEPUNCH_URL
+        )
         .setDescription(
             `**Campaña:** ${datos.campana}\n` +
             `**Estado:** ${datos.estado}` +
+            (equipo ? `\n**Equipo:** ${equipo}` : "") +
             (proximamente
                 ? "\n\nEl objeto está pendiente de revelación oficial."
                 : "")
@@ -878,9 +970,11 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
             },
             {
                 name: "📦 Tipo",
-                value: esStreamer
-                    ? "Drop específico de streamer"
-                    : "Drop general",
+                value: equipo
+                    ? "Drop exclusivo de equipo"
+                    : esStreamer
+                        ? "Drop de canal oficial"
+                        : "Drop general",
                 inline: true
             },
             {
@@ -894,7 +988,34 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
         })
         .setTimestamp(new Date(datos.consultado));
 
-    if (esStreamer && recompensa.streamer) {
+    if (participantes.length) {
+        // Discord limita cada campo a 1024 caracteres.
+        const bloques = [];
+        let bloque = "";
+
+        for (const participante of participantes) {
+            const linea = `[${escaparMarkdown(participante.nombre)}](${participante.url})`;
+            const siguiente = bloque ? `${bloque} · ${linea}` : linea;
+
+            if (siguiente.length > 1000) {
+                if (bloque) bloques.push(bloque);
+                bloque = linea;
+            } else {
+                bloque = siguiente;
+            }
+        }
+        if (bloque) bloques.push(bloque);
+
+        bloques.slice(0, 3).forEach((valor, indice) => {
+            embed.addFields({
+                name: indice === 0
+                    ? `👥 Participantes (${participantes.length})`
+                    : `👥 Participantes (continuación ${indice + 1})`,
+                value: valor,
+                inline: false
+            });
+        });
+    } else if (esStreamer && recompensa.streamer) {
         embed.addFields({
             name: "🎮 Canal de Twitch",
             value:
@@ -903,9 +1024,6 @@ function crearEmbedRecompensa(recompensa, datos, esStreamer = false) {
             inline: true
         });
     }
-
-    // Las fichas individuales no repiten la cuenta regresiva.
-    // El contador completo se muestra en los encabezados de sección.
 
     if (!proximamente && esImagenValida(recompensa.imagen)) {
         embed.setImage(recompensa.imagen);
@@ -922,7 +1040,8 @@ function crearEmbedsDrops(datos) {
             "🎁 DROPS GENERALES",
             `Recompensas generales de Rust.\n\n` +
             `**Campaña:** ${datos.campana}\n` +
-            `**Estado:** ${datos.estado}`,
+            `**Estado:** ${datos.estado}\n` +
+            `**Recompensas:** ${(datos.generales || []).length} generales · ${(datos.streamers || []).length} de streamer/equipo`,
             datos
         )
     );
