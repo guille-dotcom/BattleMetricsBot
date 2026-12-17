@@ -1,4 +1,5 @@
 const axios = require("axios");
+const cheerio = require("cheerio");
 const { EmbedBuilder } = require("discord.js");
 
 const KickDropsMonitor =
@@ -24,7 +25,7 @@ const KICK_OAUTH_URL =
     "https://id.kick.com/oauth/token";
 
 const KICK_DROPS_URL =
-    "https://kick.facepunch.com/?s=WWW.RUST";
+    "https://kick.facepunch.com/";
 
 const KICK_RUST_URL =
     "https://kick.com/category/rust";
@@ -1354,21 +1355,270 @@ function extraerAtributo(
 function extraerDropsDesdeHtml(
     html
 ) {
-    /*
-     * IMPORTANTE:
-     *
-     * Este fallback queda desactivado.
-     *
-     * La versión anterior buscaba cualquier bloque que
-     * contuviera "drop" + "hours/minutes", y eso podía
-     * interpretar contenido de la FAQ como un Drop.
-     *
-     * Si Facepunch cambia la estructura HTML tendremos
-     * que adaptar un parser específico, pero es preferible
-     * devolver 0 Drops antes que publicar falsos Drops.
-     */
+    if (!html || typeof html !== "string") {
+        return [];
+    }
 
-    return [];
+    const $ = cheerio.load(html);
+    const resultados = [];
+    const tarjetasVistas = new Set();
+
+    const selectoresMedia = [
+        "img",
+        "picture img",
+        "video",
+        "video[poster]",
+        "video[data-poster]",
+        "video source[src]",
+        "source[src]",
+        "[style*='background-image']",
+        "[data-image]",
+        "[data-image-url]",
+        "[data-thumbnail]",
+        "[data-poster]"
+    ].join(", ");
+
+    function duraciones(texto) {
+        const coincidencias = [
+            ...String(texto || "").matchAll(/\b(\d+(?:[.,]\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|min)\b/gi)
+        ];
+
+        return coincidencias.map((match) => {
+            const cantidad = Number(match[1].replace(",", "."));
+            const unidad = /^(minutes?|mins?|min)$/i.test(match[2]) ? "min" : "h";
+            return {
+                cantidad,
+                unidad,
+                horas: unidad === "min" ? cantidad / 60 : cantidad,
+                texto: `${cantidad} ${unidad}`
+            };
+        }).filter((item) => Number.isFinite(item.horas) && item.horas > 0);
+    }
+
+    function obtenerImagen(nodo) {
+        const candidatos = [
+            nodo.attr("poster"),
+            nodo.attr("data-poster"),
+            nodo.attr("data-thumbnail"),
+            nodo.attr("data-image"),
+            nodo.attr("data-image-url"),
+            nodo.attr("data-src"),
+            nodo.attr("poster"),
+            nodo.attr("src"),
+            nodo.find("img").first().attr("src"),
+            nodo.find("img").first().attr("data-src"),
+            nodo.find("img").first().attr("data-image"),
+            nodo.find("video").first().attr("poster"),
+            nodo.find("video").first().attr("data-poster"),
+            nodo.find("video source[src]").first().attr("src"),
+            nodo.find("source[src]").first().attr("src")
+        ];
+
+        for (const candidato of candidatos) {
+            const url = limpiarUrlImagen(candidato);
+            if (url) return url;
+        }
+
+        const srcset =
+            nodo.attr("srcset") ||
+            nodo.find("img[srcset]").first().attr("srcset") ||
+            "";
+
+        if (srcset) {
+            const primeraUrl = srcset.split(",")[0].trim().split(/\s+/)[0];
+            const url = limpiarUrlImagen(primeraUrl);
+            if (url) return url;
+        }
+
+        const estilo = nodo.attr("style") || nodo.find("[style]").first().attr("style") || "";
+        const match = estilo.match(/url\([\s"']*(https?:\/\/[^\s"')]+)[\s"']*\)/i);
+        return match ? limpiarUrlImagen(match[1]) : null;
+    }
+
+    function nombreDesdeTarjeta(nodo, texto, duracion) {
+        const selectoresNombre = [
+            "[data-reward-name]",
+            "[data-item-name]",
+            "[class*='reward-name']",
+            "[class*='item-name']",
+            "[class*='drop-name']",
+            "h3",
+            "h4",
+            "h5",
+            "strong"
+        ];
+
+        for (const selector of selectoresNombre) {
+            const elemento = nodo.find(selector).filter((_, el) => {
+                const valor = normalizarTexto($(el).attr("data-reward-name") || $(el).attr("data-item-name") || $(el).text());
+                return valor && valor.length <= 90;
+            }).first();
+
+            if (elemento.length) {
+                const valor = normalizarTexto(
+                    elemento.attr("data-reward-name") ||
+                    elemento.attr("data-item-name") ||
+                    elemento.text()
+                );
+                if (valor && !esTextoGenericoFacepunch(valor)) return valor;
+            }
+        }
+
+        const lineas = String(texto || "")
+            .split(/\n|\r/)
+            .map(normalizarTexto)
+            .filter(Boolean);
+
+        for (const lineaOriginal of lineas) {
+            const linea = lineaOriginal
+                .replace(/\b\d+(?:[.,]\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|min)\b/gi, " ")
+                .replace(/\b\d[\d,]*\s+claimed\b/gi, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+
+            if (
+                linea &&
+                linea.length <= 90 &&
+                !esTextoGenericoFacepunch(linea) &&
+                !/^(?:\d+\s*)?(?:claimed|available|general drops|streamer drops)$/i.test(linea)
+            ) {
+                return linea;
+            }
+        }
+
+        // Último recurso: nombre del archivo de la imagen.
+        const imagen = obtenerImagen(nodo);
+        if (imagen) {
+            try {
+                const archivo = decodeURIComponent(new URL(imagen).pathname.split("/").pop() || "");
+                const nombre = archivo.replace(/\.(?:png|jpe?g|webp|gif)$/i, "").replace(/[_-]+/g, " ").trim();
+                if (nombre && nombre.length <= 90 && !/^(image|thumbnail|preview|default|drop)$/i.test(nombre)) {
+                    return nombre;
+                }
+            } catch {
+                // Ignorar URL o nombre de archivo inválido.
+            }
+        }
+
+        return null;
+    }
+
+    function streamersDesdeTarjeta(nodo) {
+        const streamers = [];
+        const vistos = new Set();
+
+        nodo.find("a[href]").each((_, enlace) => {
+            const href = $(enlace).attr("href");
+            if (!href) return;
+
+            try {
+                const url = new URL(href, KICK_DROPS_URL);
+                if (!/(^|\.)kick\.com$/i.test(url.hostname)) return;
+
+                const login = normalizarLogin(url.pathname.split("/").filter(Boolean)[0]);
+                if (!login || /^(category|categories|drops|directory|search|videos|clip)$/i.test(login)) return;
+                if (vistos.has(login)) return;
+
+                vistos.add(login);
+                streamers.push(login);
+            } catch {
+                // Enlace no válido.
+            }
+        });
+
+        return streamers;
+    }
+
+    // Cada recompensa de Facepunch contiene un tiempo de visualización y
+    // una imagen/vídeo. Partimos del nodo más pequeño que contiene el tiempo
+    // y ascendemos hasta encontrar la tarjeta completa.
+    $("body *").each((_, elemento) => {
+        const nodoTiempo = $(elemento);
+        const textoTiempo = normalizarTexto(nodoTiempo.text());
+        const tiempos = duraciones(textoTiempo);
+
+        if (tiempos.length !== 1) return;
+        if (textoTiempo.length > 180) return;
+
+        let tarjeta = null;
+        let actual = nodoTiempo;
+
+        for (let nivel = 0; nivel < 14 && actual.length; nivel++) {
+            const textoActual = normalizarTexto(actual.text());
+            const tiemposActuales = duraciones(textoActual);
+
+            if (
+                tiemposActuales.length === 1 &&
+                actual.find(selectoresMedia).length > 0
+            ) {
+                tarjeta = actual;
+                break;
+            }
+
+            actual = actual.parent();
+        }
+
+        if (!tarjeta || !tarjeta.length) return;
+
+        const elementoTarjeta = tarjeta.get(0);
+        if (tarjetasVistas.has(elementoTarjeta)) return;
+        tarjetasVistas.add(elementoTarjeta);
+
+        const textoTarjeta = tarjeta.text();
+        const tiempo = duraciones(textoTarjeta)[0];
+        if (!tiempo) return;
+
+        const nombre = nombreDesdeTarjeta(tarjeta, textoTarjeta, tiempo);
+        if (!nombre) return;
+
+        const streamers = streamersDesdeTarjeta(tarjeta);
+        const imagen = obtenerImagen(tarjeta);
+        const idBase = `${normalizarLogin(nombre).replace(/[^a-z0-9_-]/g, "-")}-${tiempo.horas}`;
+
+        resultados.push({
+            id: idBase,
+            nombre: normalizarTexto(decodificarHtml(nombre)),
+            horas: tiempo.horas,
+            streamer: streamers[0] || null,
+            streamers,
+            imagen,
+            enlace: streamers.length
+                ? obtenerUrlStreamerKick(streamers[0])
+                : KICK_RUST_URL,
+            streamerEspecifico: streamers.length > 0,
+            online: false,
+            canalesOnline: []
+        });
+    });
+
+    // Deduplicar por nombre, tiempo y streamer; el mismo nodo puede aparecer
+    // varias veces en árboles DOM con wrappers anidados.
+    const unicos = new Map();
+
+    for (const drop of resultados) {
+        const clave = [
+            normalizarLogin(drop.nombre),
+            drop.horas,
+            ...(drop.streamers || [])
+        ].join("|");
+
+        const existente = unicos.get(clave);
+        if (!existente) {
+            unicos.set(clave, drop);
+        } else if (!existente.imagen && drop.imagen) {
+            existente.imagen = drop.imagen;
+        }
+    }
+
+    const drops = [...unicos.values()];
+
+    if (drops.length) {
+        console.log(
+            `[Kick Drops] HTML: ${drops.length} recompensa(s) detectada(s): ${drops.map((drop) => `${drop.nombre} (${drop.horas}h)`).join(", ")}`
+        );
+    }
+
+    return drops;
 }
 
 // ============================================================
@@ -1378,103 +1628,88 @@ function extraerDropsDesdeHtml(
 function extraerCampana(
     html
 ) {
-    /*
-     * No usamos el <title> como nombre de campaña.
-     *
-     * La página actualmente puede tener solamente el
-     * contenido general de Kick Drops aunque no exista
-     * ninguna campaña activa.
-     */
+    const resultado = {
+        nombre: "Rust Drops en Kick",
+        theme: null,
+        fechaInicio: null,
+        fechaFin: null,
+        estado: null
+    };
 
-    if (!html) {
-        return {
-            nombre:
-                "Rust Drops en Kick",
+    if (!html) return resultado;
 
-            theme: null,
+    // Primero intentamos el JSON estructurado cuando Facepunch lo ofrece.
+    const scripts = extraerJsonEmbebido(html);
 
-            fechaInicio: null,
-
-            fechaFin: null
-        };
-    }
-
-    let nombre = null;
-
-    /*
-     * Buscamos solamente propiedades explícitas
-     * relacionadas con una campaña dentro de JSON.
-     */
-
-    const scripts =
-        extraerJsonEmbebido(
-            html
-        );
-
-    for (
-        const json of scripts
-    ) {
+    for (const json of scripts) {
         const encontrados = [];
+        buscarObjetosCampana(json, encontrados);
 
-        buscarObjetosCampana(
-            json,
-            encontrados
-        );
-
-        for (
-            const campana of
-                encontrados
-        ) {
+        for (const campana of encontrados) {
             const posibleNombre =
                 campana?.name ||
                 campana?.campaign_name ||
                 campana?.campaignName ||
                 campana?.title;
 
-            if (
-                typeof posibleNombre !==
-                "string"
-            ) {
-                continue;
+            if (typeof posibleNombre === "string") {
+                const limpio = normalizarTexto(decodificarHtml(posibleNombre));
+                if (limpio && !esTextoGenericoFacepunch(limpio)) {
+                    resultado.nombre = limpio;
+                    break;
+                }
             }
 
-            const limpio =
-                normalizarTexto(
-                    decodificarHtml(
-                        posibleNombre
-                    )
-                );
-
-            if (
-                !limpio ||
-                esTextoGenericoFacepunch(
-                    limpio
-                )
-            ) {
-                continue;
-            }
-
-            nombre = limpio;
-
-            break;
+            resultado.fechaInicio =
+                campana?.start_date || campana?.startDate || campana?.starts_at || campana?.startsAt || resultado.fechaInicio;
+            resultado.fechaFin =
+                campana?.end_date || campana?.endDate || campana?.ends_at || campana?.endsAt || resultado.fechaFin;
         }
 
-        if (nombre) {
-            break;
-        }
+        if (resultado.nombre !== "Rust Drops en Kick") break;
     }
 
-    return {
-        nombre:
-            nombre ||
-            "Rust Drops en Kick",
+    // Facepunch también publica el nombre, estado y fechas como HTML visible.
+    const $ = cheerio.load(html);
+    const encabezados = $("h1, h2, h3, h4, [role='heading']")
+        .toArray()
+        .map((elemento) => normalizarTexto($(elemento).text()))
+        .filter(Boolean);
 
-        theme: null,
+    const nombreCampana = encabezados.find((texto) =>
+        /\b(?:Rust|Kick)\b/i.test(texto) &&
+        !/^(?:kick drops|drops on kick|general drops|streamer drops|frequently asked questions)$/i.test(texto)
+    );
 
-        fechaInicio: null,
+    if (nombreCampana && resultado.nombre === "Rust Drops en Kick") {
+        resultado.nombre = nombreCampana;
+    }
 
-        fechaFin: null
-    };
+    const textoCompleto = normalizarTexto($("body").text());
+
+    if (/\bUpcoming\b/i.test(textoCompleto)) {
+        resultado.estado = "Próximamente";
+    } else if (/\bLive\s*Now\b/i.test(textoCompleto) || /\bLive\b/i.test(textoCompleto)) {
+        resultado.estado = "En curso";
+    }
+
+    const rango = textoCompleto.match(
+        /([A-Z][a-z]+\s+\d{1,2},\s*\d{4}\s+at\s+\d{1,2}:\d{2}\s*[AP]M\s*UTC)\s*[-–—]\s*([A-Z][a-z]+\s+\d{1,2},\s*\d{4}\s+at\s+\d{1,2}:\d{2}\s*[AP]M\s*UTC)/i
+    );
+
+    function parsearFechaFacepunch(valor) {
+        if (!valor) return null;
+        const normalizado = valor.replace(/\s+at\s+/i, " ").replace(/\s+UTC$/i, " UTC");
+        const fecha = new Date(normalizado);
+        return Number.isNaN(fecha.getTime()) ? null : fecha.toISOString();
+    }
+
+    if (rango) {
+        resultado.fechaInicio = parsearFechaFacepunch(rango[1]) || resultado.fechaInicio;
+        resultado.fechaFin = parsearFechaFacepunch(rango[2]) || resultado.fechaFin;
+    }
+
+    return resultado;
 }
 
 function buscarObjetosCampana(
@@ -1672,21 +1907,29 @@ async function obtenerDropsKick() {
 
             fechaFin: null,
 
+            campaignStatus: null,
+
             drops: []
         };
     }
 
     /*
-     * SOLAMENTE usamos JSON estructurado.
-     *
-     * El fallback HTML está desactivado para evitar
-     * falsos positivos.
+     * Primero se intenta obtener recompensas desde JSON estructurado.
+     * Si Facepunch entrega la campaña renderizada en tarjetas HTML,
+     * se utiliza el parser DOM como alternativa.
      */
 
     let drops =
         extraerDropsDesdeJson(
             html
         );
+
+    // La página oficial de Kick entrega actualmente las recompensas
+    // renderizadas en HTML (incluidas campañas Upcoming). Si el JSON
+    // embebido no contiene las tarjetas, usamos el parser DOM.
+    if (!drops.length) {
+        drops = extraerDropsDesdeHtml(html);
+    }
 
     /*
      * Eliminar duplicados.
@@ -1755,6 +1998,8 @@ async function obtenerDropsKick() {
 
             fechaFin: null,
 
+            campaignStatus: campana.estado || null,
+
             drops: []
         };
     }
@@ -1783,6 +2028,9 @@ async function obtenerDropsKick() {
 
         fechaFin:
             campana.fechaFin,
+
+        campaignStatus:
+            campana.estado || null,
 
         drops
     };
