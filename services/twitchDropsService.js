@@ -869,12 +869,22 @@ async function obtenerDropsOficiales() {
     const $ = cheerio.load(respuesta.data);
     const textoCompleto = limpiarTexto($("body").text());
 
+    // Facepunch no siempre publica drops específicos de streamers.
+    // La sección General Drops es la referencia mínima para reconocer la campaña.
     if (
         !textoCompleto ||
         !/Twitch\s*Drops/i.test(textoCompleto) ||
-        !/General Drops/i.test(textoCompleto) ||
-        !/Streamer Drops/i.test(textoCompleto)
+        !/General Drops/i.test(textoCompleto)
     ) {
+        console.error("⚠️ Estructura Twitch Drops no reconocida:", {
+            tituloPagina: limpiarTexto($("title").first().text()),
+            encabezados: $("h1, h2, h3, h4, [role='heading']")
+                .toArray()
+                .map(elemento => limpiarTexto($(elemento).text()))
+                .filter(Boolean)
+                .slice(0, 20),
+            textoInicial: textoCompleto.slice(0, 1000)
+        });
         throw new Error("No se reconoció la estructura oficial de Twitch Drops.");
     }
 
@@ -886,18 +896,25 @@ async function obtenerDropsOficiales() {
     const streamer = buscarEncabezado($, /^Streamer Drops\b/i);
     const metricas = buscarEncabezado($, /^Drops Metrics\b/i);
 
-    if (!general || !streamer) {
-        throw new Error("No se encontraron las secciones oficiales de Drops.");
+    if (!general) {
+        throw new Error("No se encontró la sección oficial General Drops.");
     }
 
     const ordenGeneral = obtenerOrden(general);
-    const ordenStreamer = obtenerOrden(streamer);
     const ordenMetricas = metricas
         ? obtenerOrden(metricas)
         : Number.MAX_SAFE_INTEGER;
 
-    const generales = extraerTarjetas($, ordenGeneral, ordenStreamer);
-    const streamers = extraerTarjetas($, ordenStreamer, ordenMetricas);
+    // Si no existe Streamer Drops, las recompensas generales terminan
+    // en Drops Metrics (o al final de la página).
+    const ordenFinGeneral = streamer
+        ? obtenerOrden(streamer)
+        : ordenMetricas;
+
+    const generales = extraerTarjetas($, ordenGeneral, ordenFinGeneral);
+    const streamers = streamer
+        ? extraerTarjetas($, obtenerOrden(streamer), ordenMetricas)
+        : [];
     const campana = extraerDatosCampana($, textoCompleto);
 
     if (!generales.length && !streamers.length) {
