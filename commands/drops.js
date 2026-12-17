@@ -5,6 +5,7 @@ const {
 } = require("discord.js");
 
 const RustDropsMonitor = require("../models/RustDropsMonitor");
+const KickDropsMonitor = require("../models/KickDropsMonitor");
 
 const {
     obtenerDropsOficiales,
@@ -13,7 +14,8 @@ const {
 
 const {
     obtenerDropsKick,
-    crearEmbedsKickDrops
+    crearEmbedsKickDrops,
+    publicarRustDropsKick
 } = require("../services/kickDropsService");
 
 module.exports = {
@@ -53,6 +55,28 @@ module.exports = {
             subcommand
                 .setName("quitar-canal")
                 .setDescription("Desactiva los anuncios automáticos de Twitch Drops")
+        )
+
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName("configurar-kick")
+                .setDescription("Configura el canal de anuncios automáticos de Kick Drops")
+                .addChannelOption(option =>
+                    option
+                        .setName("canal")
+                        .setDescription("Canal donde se publicarán y actualizarán los Kick Drops")
+                        .addChannelTypes(
+                            ChannelType.GuildText,
+                            ChannelType.GuildAnnouncement
+                        )
+                        .setRequired(true)
+                )
+        )
+
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName("quitar-canal-kick")
+                .setDescription("Desactiva los anuncios automáticos de Kick Drops")
         ),
 
     async execute(interaction) {
@@ -66,7 +90,7 @@ module.exports = {
         }
 
         // ====================================================
-        // TWITCH DROPS
+        // TWITCH DROPS - CONSULTA MANUAL
         // ====================================================
         if (subcomando === "rust") {
             await interaction.deferReply();
@@ -121,7 +145,7 @@ module.exports = {
         }
 
         // ====================================================
-        // KICK DROPS
+        // KICK DROPS - CONSULTA MANUAL
         // ====================================================
         if (subcomando === "kick") {
             await interaction.deferReply();
@@ -144,8 +168,6 @@ module.exports = {
                     embeds.map(embed => embed.data?.title)
                 );
 
-                // Cada recompensa se publica en su propio mensaje,
-                // con su embed completo (imagen, duración, instrucciones y estado).
                 await interaction.editReply({
                     content: `🟢 **Kick Drops oficiales** — ${embeds.length} recompensa(s) encontrada(s).`,
                     embeds: [embeds[0]],
@@ -178,25 +200,25 @@ module.exports = {
         }
 
         // ====================================================
-        // PERMISOS PARA CONFIGURACIÓN DE TWITCH
+        // PERMISOS DE CONFIGURACIÓN
         // ====================================================
-        if (
-            !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
-        ) {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
             return interaction.reply({
                 content: "❌ Necesitas el permiso **Gestionar servidor** para cambiar esta configuración.",
                 ephemeral: true
             });
         }
 
+        // ====================================================
         // CONFIGURAR CANAL AUTOMÁTICO DE TWITCH
+        // ====================================================
         if (subcomando === "configurar") {
             await interaction.deferReply({ ephemeral: true });
 
             try {
                 const canal = interaction.options.getChannel("canal");
 
-                if (!canal || !canal.isTextBased() || !canal.guild) {
+                if (!canal || !canal.isTextBased() || !canal.guild || canal.guild.id !== interaction.guild.id) {
                     return interaction.editReply("❌ Selecciona un canal de texto válido de este servidor.");
                 }
 
@@ -244,7 +266,9 @@ module.exports = {
             }
         }
 
-        // DESACTIVAR ANUNCIOS AUTOMÁTICOS DE TWITCH
+        // ====================================================
+        // QUITAR CANAL AUTOMÁTICO DE TWITCH
+        // ====================================================
         if (subcomando === "quitar-canal") {
             await interaction.deferReply({ ephemeral: true });
 
@@ -268,6 +292,100 @@ module.exports = {
             } catch (error) {
                 console.error("Error en /drops quitar-canal:", error);
                 return interaction.editReply("❌ No se pudo quitar la configuración del canal.");
+            }
+        }
+
+        // ====================================================
+        // CONFIGURAR CANAL AUTOMÁTICO DE KICK
+        // ====================================================
+        if (subcomando === "configurar-kick") {
+            await interaction.deferReply({ ephemeral: true });
+
+            try {
+                const canal = interaction.options.getChannel("canal");
+
+                if (!canal || !canal.isTextBased() || !canal.guild || canal.guild.id !== interaction.guild.id) {
+                    return interaction.editReply("❌ Selecciona un canal de texto válido de este servidor.");
+                }
+
+                let monitor = await KickDropsMonitor.findOne({
+                    guildId: interaction.guild.id,
+                    channelId: canal.id
+                });
+
+                if (!monitor) {
+                    monitor = new KickDropsMonitor({
+                        guildId: interaction.guild.id,
+                        channelId: canal.id,
+                        messageIds: [],
+                        active: true,
+                        creadoPor: interaction.user.id,
+                        notificacionesStreamer: true
+                    });
+                } else {
+                    monitor.active = true;
+                    monitor.creadoPor = interaction.user.id;
+                }
+
+                await monitor.save();
+
+                // Publica inmediatamente si existe una campaña activa.
+                // Si no hay campaña, el monitor queda guardado y el chequeo
+                // automático la publicará cuando aparezca.
+                let mensajeEstado = "";
+                try {
+                    const publicado = await publicarRustDropsKick(canal, {
+                        creadoPor: interaction.user.id
+                    });
+
+                    mensajeEstado = publicado
+                        ? "📨 Se han publicado/actualizado los Kick Drops de la campaña activa."
+                        : "ℹ️ No hay una campaña activa ahora. El monitor queda preparado y publicará automáticamente cuando haya Drops.";
+                } catch (publicacionError) {
+                    console.error("[Kick Drops] Error en publicación inicial:", publicacionError);
+                    mensajeEstado =
+                        "⚠️ El canal quedó configurado, pero no se pudo hacer la publicación inicial. " +
+                        "El monitor automático volverá a intentarlo en su próxima revisión.";
+                }
+
+                return interaction.editReply(
+                    "✅ **Canal de Kick Drops configurado.**\n\n" +
+                    `📢 Canal: ${canal}\n` +
+                    "🔄 Revisión automática: cada minuto.\n" +
+                    "🟢 Fuente oficial: https://kick.facepunch.com/\n\n" +
+                    mensajeEstado
+                );
+            } catch (error) {
+                console.error("Error en /drops configurar-kick:", error);
+                return interaction.editReply("❌ No se pudo guardar la configuración del canal de Kick.");
+            }
+        }
+
+        // ====================================================
+        // QUITAR CANAL AUTOMÁTICO DE KICK
+        // ====================================================
+        if (subcomando === "quitar-canal-kick") {
+            await interaction.deferReply({ ephemeral: true });
+
+            try {
+                const resultado = await KickDropsMonitor.deleteMany({
+                    guildId: interaction.guild.id
+                });
+
+                if (!resultado.deletedCount) {
+                    return interaction.editReply(
+                        "ℹ️ Este servidor no tiene canales automáticos de Kick Drops configurados."
+                    );
+                }
+
+                return interaction.editReply(
+                    "🔕 **Publicaciones automáticas de Kick Drops desactivadas.**\n\n" +
+                    "RustLogix dejará de revisar y actualizar Kick Drops para este servidor.\n" +
+                    "Los mensajes que ya estaban publicados no se eliminan."
+                );
+            } catch (error) {
+                console.error("Error en /drops quitar-canal-kick:", error);
+                return interaction.editReply("❌ No se pudo quitar la configuración automática de Kick.");
             }
         }
     }
