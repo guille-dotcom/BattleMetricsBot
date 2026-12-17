@@ -12,7 +12,6 @@ const { iniciarVigilanciaStreamers } = require("./twitchStreamerDropWatcher");
 
 const FACEPUNCH_URL = "https://twitch.facepunch.com/";
 const INTERVALO_REVISION = 60 * 1000;
-const MAX_DROPS_POR_PUBLICACION = 30;
 const ZONA_HORARIA = "America/Santiago";
 
 let cliente = null;
@@ -1225,7 +1224,7 @@ function crearEmbedsDrops(datos) {
         embeds.push(crearEmbedRecompensa(recompensa, datos, true));
     }
 
-    return embeds.slice(0, MAX_DROPS_POR_PUBLICACION);
+    return embeds;
 }
 
 function crearEmbedDrops(datos) {
