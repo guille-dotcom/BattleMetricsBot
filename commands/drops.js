@@ -144,28 +144,23 @@ module.exports = {
                     embeds.map(embed => embed.data?.title)
                 );
 
-                // Discord permite hasta 10 embeds por mensaje.
-                // Se publican en grupos para no exceder ese límite.
-                const grupos = [];
-                for (let i = 0; i < embeds.length; i += 10) {
-                    grupos.push(embeds.slice(i, i + 10));
-                }
-
+                // Cada recompensa se publica en su propio mensaje,
+                // con su embed completo (imagen, duración, instrucciones y estado).
                 await interaction.editReply({
                     content: `🟢 **Kick Drops oficiales** — ${embeds.length} recompensa(s) encontrada(s).`,
-                    embeds: grupos[0],
+                    embeds: [embeds[0]],
                     allowedMentions: { parse: [] }
                 });
 
-                for (let i = 1; i < grupos.length; i++) {
+                for (let i = 1; i < embeds.length; i++) {
                     await interaction.followUp({
                         content: "",
-                        embeds: grupos[i],
+                        embeds: [embeds[i]],
                         allowedMentions: { parse: [] }
                     });
                 }
 
-                console.log(`✅ /drops kick: publicadas ${embeds.length} recompensas en ${grupos.length} mensaje(s)`);
+                console.log(`✅ /drops kick: publicadas ${embeds.length} recompensas en ${embeds.length} mensaje(s) independientes`);
             } catch (error) {
                 console.error("Error en /drops kick:", error);
                 const mensaje =
