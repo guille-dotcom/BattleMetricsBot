@@ -1,4 +1,3 @@
-
 const {
     SlashCommandBuilder,
     PermissionFlagsBits,
@@ -12,10 +11,15 @@ const {
     crearEmbedsDrops
 } = require("../services/twitchDropsService");
 
+const {
+    obtenerDropsKick,
+    crearEmbedsKickDrops
+} = require("../services/kickDropsService");
+
 module.exports = {
     data: new SlashCommandBuilder()
         .setName("drops")
-        .setDescription("Consulta y configura los Twitch Drops oficiales de Rust")
+        .setDescription("Consulta y configura los Drops oficiales de Rust")
 
         .addSubcommand(subcommand =>
             subcommand
@@ -25,8 +29,14 @@ module.exports = {
 
         .addSubcommand(subcommand =>
             subcommand
+                .setName("kick")
+                .setDescription("Muestra los Kick Drops oficiales de Facepunch")
+        )
+
+        .addSubcommand(subcommand =>
+            subcommand
                 .setName("configurar")
-                .setDescription("Configura el canal de anuncios automáticos")
+                .setDescription("Configura el canal de anuncios automáticos de Twitch Drops")
                 .addChannelOption(option =>
                     option
                         .setName("canal")
@@ -55,7 +65,9 @@ module.exports = {
             });
         }
 
-        // PUBLICAR CADA DROP EN UN MENSAJE INDEPENDIENTE
+        // ====================================================
+        // TWITCH DROPS
+        // ====================================================
         if (subcomando === "rust") {
             await interaction.deferReply();
 
@@ -74,17 +86,15 @@ module.exports = {
 
                 console.log(
                     `🟣 /drops rust: publicando ${embeds.length} mensajes independientes`,
-                    embeds.map(embed => embed.data.title)
+                    embeds.map(embed => embed.data?.title)
                 );
 
-                // La primera recompensa utiliza la respuesta diferida.
                 await interaction.editReply({
                     content: "",
                     embeds: [embeds[0]],
                     allowedMentions: { parse: [] }
                 });
 
-                // Cada recompensa adicional se envía en su propio mensaje.
                 for (let i = 1; i < embeds.length; i++) {
                     await interaction.followUp({
                         content: "",
@@ -93,47 +103,98 @@ module.exports = {
                     });
                 }
 
-                console.log(
-                    `✅ /drops rust: publicados ${embeds.length} mensajes independientes`
-                );
-
+                console.log(`✅ /drops rust: publicados ${embeds.length} mensajes independientes`);
             } catch (error) {
                 console.error("Error en /drops rust:", error);
-
                 const mensaje =
                     "❌ No se pudieron leer o publicar los Twitch Drops oficiales. " +
                     "Inténtalo más tarde: https://twitch.facepunch.com/";
 
                 if (interaction.replied || interaction.deferred) {
-                    return interaction.followUp({
-                        content: mensaje,
-                        ephemeral: true
-                    }).catch(() => null);
+                    return interaction.followUp({ content: mensaje, ephemeral: true }).catch(() => null);
                 }
 
-                return interaction.reply({
-                    content: mensaje,
-                    ephemeral: true
-                });
+                return interaction.reply({ content: mensaje, ephemeral: true });
             }
 
             return;
         }
 
-        // COMPROBAR PERMISOS
+        // ====================================================
+        // KICK DROPS
+        // ====================================================
+        if (subcomando === "kick") {
+            await interaction.deferReply();
+
+            try {
+                const datos = await obtenerDropsKick();
+                const embeds = crearEmbedsKickDrops(datos);
+
+                if (!Array.isArray(embeds) || embeds.length === 0) {
+                    return interaction.editReply({
+                        content:
+                            "ℹ️ No se encontraron Kick Drops para mostrar.\n" +
+                            "Fuente oficial: https://kick.facepunch.com/",
+                        embeds: []
+                    });
+                }
+
+                console.log(
+                    `🟢 /drops kick: publicando ${embeds.length} recompensas`,
+                    embeds.map(embed => embed.data?.title)
+                );
+
+                // Discord permite hasta 10 embeds por mensaje.
+                // Se publican en grupos para no exceder ese límite.
+                const grupos = [];
+                for (let i = 0; i < embeds.length; i += 10) {
+                    grupos.push(embeds.slice(i, i + 10));
+                }
+
+                await interaction.editReply({
+                    content: `🟢 **Kick Drops oficiales** — ${embeds.length} recompensa(s) encontrada(s).`,
+                    embeds: grupos[0],
+                    allowedMentions: { parse: [] }
+                });
+
+                for (let i = 1; i < grupos.length; i++) {
+                    await interaction.followUp({
+                        content: "",
+                        embeds: grupos[i],
+                        allowedMentions: { parse: [] }
+                    });
+                }
+
+                console.log(`✅ /drops kick: publicadas ${embeds.length} recompensas en ${grupos.length} mensaje(s)`);
+            } catch (error) {
+                console.error("Error en /drops kick:", error);
+                const mensaje =
+                    "❌ No se pudieron consultar los Kick Drops oficiales. " +
+                    "Inténtalo más tarde: https://kick.facepunch.com/";
+
+                if (interaction.replied || interaction.deferred) {
+                    return interaction.followUp({ content: mensaje, ephemeral: true }).catch(() => null);
+                }
+
+                return interaction.reply({ content: mensaje, ephemeral: true });
+            }
+
+            return;
+        }
+
+        // ====================================================
+        // PERMISOS PARA CONFIGURACIÓN DE TWITCH
+        // ====================================================
         if (
-            !interaction.memberPermissions?.has(
-                PermissionFlagsBits.ManageGuild
-            )
+            !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
         ) {
             return interaction.reply({
-                content:
-                    "❌ Necesitas el permiso **Gestionar servidor** para cambiar esta configuración.",
+                content: "❌ Necesitas el permiso **Gestionar servidor** para cambiar esta configuración.",
                 ephemeral: true
             });
         }
 
-        // CONFIGURAR CANAL AUTOMÁTICO
+        // CONFIGURAR CANAL AUTOMÁTICO DE TWITCH
         if (subcomando === "configurar") {
             await interaction.deferReply({ ephemeral: true });
 
@@ -141,9 +202,7 @@ module.exports = {
                 const canal = interaction.options.getChannel("canal");
 
                 if (!canal || !canal.isTextBased() || !canal.guild) {
-                    return interaction.editReply(
-                        "❌ Selecciona un canal de texto válido de este servidor."
-                    );
+                    return interaction.editReply("❌ Selecciona un canal de texto válido de este servidor.");
                 }
 
                 let monitor = await RustDropsMonitor.findOne({
@@ -161,7 +220,6 @@ module.exports = {
                         active: true
                     });
                 } else if (monitor.channelId !== canal.id) {
-                    // Los mensajes del canal anterior no se reutilizan.
                     monitor.channelId = canal.id;
                     monitor.messageId = null;
                     monitor.messageIds = [];
@@ -170,7 +228,6 @@ module.exports = {
                     monitor.active = true;
                 } else {
                     monitor.active = true;
-
                     if (!Array.isArray(monitor.messageIds)) {
                         monitor.messageIds = [];
                     }
@@ -188,14 +245,11 @@ module.exports = {
                 );
             } catch (error) {
                 console.error("Error en /drops configurar:", error);
-
-                return interaction.editReply(
-                    "❌ No se pudo guardar la configuración del canal."
-                );
+                return interaction.editReply("❌ No se pudo guardar la configuración del canal.");
             }
         }
 
-        // DESACTIVAR ANUNCIOS AUTOMÁTICOS
+        // DESACTIVAR ANUNCIOS AUTOMÁTICOS DE TWITCH
         if (subcomando === "quitar-canal") {
             await interaction.deferReply({ ephemeral: true });
 
@@ -211,17 +265,14 @@ module.exports = {
                 }
 
                 return interaction.editReply(
-                    "🔕 **Publicaciones automáticas desactivadas.**\n\n" +
+                    "🔕 **Publicaciones automáticas de Twitch desactivadas.**\n\n" +
                     "RustLogix dejará de actualizar los Twitch Drops automáticamente.\n" +
                     "Los mensajes que ya estaban publicados no se eliminan.\n\n" +
-                    "Puedes seguir usando `/drops rust` para consultar las recompensas oficiales."
+                    "Puedes seguir usando `/drops rust` y `/drops kick` para consultar las recompensas oficiales."
                 );
             } catch (error) {
                 console.error("Error en /drops quitar-canal:", error);
-
-                return interaction.editReply(
-                    "❌ No se pudo quitar la configuración del canal."
-                );
+                return interaction.editReply("❌ No se pudo quitar la configuración del canal.");
             }
         }
     }
