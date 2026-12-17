@@ -2585,6 +2585,34 @@ async function editarMensajesMonitorKick(
         return;
     }
 
+    /*
+     * Discord no permite aplicar SUPPRESS_NOTIFICATIONS
+     * al editar un mensaje existente. Por eso no editamos
+     * el embed cuando el único cambio es el contador
+     * "Upcoming" (33, 32, 31 minutos, etc.).
+     *
+     * El contador queda con el último valor publicado.
+     * Los cambios importantes del Drop (streamers online,
+     * recompensas, imágenes o estado) sí actualizan el embed.
+     * Los avisos de streamers online siguen enviándose aparte.
+     */
+    function normalizarEmbedParaComparacion(embed) {
+        const json =
+            typeof embed?.toJSON === "function"
+                ? embed.toJSON()
+                : { ...embed };
+
+        if (json.description) {
+            json.description =
+                String(json.description).replace(
+                    /⏱️\s*\*\*[^*]+\*\*/g,
+                    "⏱️ **[contador]**"
+                );
+        }
+
+        return JSON.stringify(json);
+    }
+
     for (
         let i = 0;
         i < grupos.length;
@@ -2596,9 +2624,31 @@ async function editarMensajesMonitorKick(
                     monitor.messageIds[i]
                 );
 
+            const embedsActuales =
+                mensaje.embeds || [];
+
+            const embedsNuevos =
+                grupos[i] || [];
+
+            const mismoContenidoSinContador =
+                embedsActuales.length ===
+                    embedsNuevos.length &&
+                embedsActuales.every(
+                    (embedActual, indice) =>
+                        normalizarEmbedParaComparacion(
+                            embedActual
+                        ) ===
+                        normalizarEmbedParaComparacion(
+                            embedsNuevos[indice]
+                        )
+                );
+
+            if (mismoContenidoSinContador) {
+                continue;
+            }
+
             await mensaje.edit({
-                embeds:
-                    grupos[i]
+                embeds: embedsNuevos
             });
         } catch (error) {
             console.error(
