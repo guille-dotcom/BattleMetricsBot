@@ -1831,61 +1831,35 @@ function crearCampaignKey(
     campana,
     drops
 ) {
-    const contenido =
-        JSON.stringify({
-            nombre:
-                campana?.nombre ||
-                "",
+    // La identidad de una campaña no debe depender de los Drops
+    // detectados en cada consulta: el parser puede variar su orden
+    // o los datos disponibles mientras la campaña está Upcoming.
+    // Usamos únicamente los datos estables de la campaña.
+    const identidad = {
+        nombre: normalizarTexto(
+            campana?.nombre || "Rust Drops en Kick"
+        ).toLowerCase(),
 
-            theme:
-                campana?.theme ||
-                "",
+        theme: normalizarTexto(
+            campana?.theme || ""
+        ).toLowerCase(),
 
-            fechaInicio:
-                campana?.fechaInicio ||
-                null,
+        fechaInicio: campana?.fechaInicio || null,
 
-            fechaFin:
-                campana?.fechaFin ||
-                null,
+        fechaFin: campana?.fechaFin || null
+    };
 
-            drops:
-                (drops || []).map(
-                    (drop) => ({
-                        id: drop.id,
-
-                        nombre:
-                            drop.nombre,
-
-                        horas:
-                            drop.horas,
-
-                        streamers:
-                            drop.streamers
-                    })
-                )
-        });
+    const contenido = JSON.stringify(identidad);
 
     let hash = 0;
 
-    for (
-        let i = 0;
-        i < contenido.length;
-        i++
-    ) {
-        hash =
-            (hash << 5) -
-            hash +
-            contenido.charCodeAt(i);
-
+    for (let i = 0; i < contenido.length; i++) {
+        hash = (hash << 5) - hash + contenido.charCodeAt(i);
         hash |= 0;
     }
 
-    return `kick-${Math.abs(
-        hash
-    )}`;
+    return `kick-${Math.abs(hash)}`;
 }
-
 // ============================================================
 // OBTENER DROPS KICK
 // ============================================================
